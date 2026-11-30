@@ -138,6 +138,41 @@ public class TransactionDBTest {
   }
 
   @Test
+  public void batchSingleDeleteRespectsTransactionLock() throws RocksDBException {
+    final byte[] key = "key".getBytes(UTF_8);
+    final byte[] added = "added".getBytes(UTF_8);
+    final byte[] value = "value".getBytes(UTF_8);
+    try (final Options options = new Options().setCreateIfMissing(true);
+         final TransactionDBOptions txnDbOptions =
+             new TransactionDBOptions().setDefaultLockTimeout(0);
+         final TransactionDB db =
+             TransactionDB.open(options, txnDbOptions, dbFolder.getRoot().getAbsolutePath());
+         final WriteOptions writes = new WriteOptions();
+         final ReadOptions reads = new ReadOptions();
+         final WriteBatch batch = new WriteBatch()) {
+      db.put(key, value);
+      batch.put(added, value);
+      batch.singleDelete(key);
+      try (final Transaction txn = db.beginTransaction(writes)) {
+        assertThat(txn.getForUpdate(reads, key, true)).isEqualTo(value);
+        try {
+          db.write(writes, batch);
+          org.junit.Assert.fail("Expected the batch to respect the key lock");
+        } catch (final RocksDBException e) {
+          assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.TimedOut);
+          assertThat(e.getStatus().getSubCode()).isEqualTo(Status.SubCode.LockTimeout);
+        }
+        assertThat(db.get(key)).isEqualTo(value);
+        assertThat(db.get(added)).isNull();
+        txn.rollback();
+      }
+      db.write(writes, batch);
+      assertThat(db.get(key)).isNull();
+      assertThat(db.get(added)).isEqualTo(value);
+    }
+  }
+
+  @Test
   public void lockStatusData() throws RocksDBException {
     try (final Options options = new Options().setCreateIfMissing(true);
          final TransactionDBOptions txnDbOptions = new TransactionDBOptions();

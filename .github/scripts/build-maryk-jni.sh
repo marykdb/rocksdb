@@ -84,6 +84,8 @@ case "$library" in
     zig_sha=e182c5f8d30fc7f97d17d2ffef1488826aa3afaa51e5f0dbe14c597a98b45778
     ;;
   librocksdbjni-linux-riscv64.so)
+    # Zig names the rv64gc baseline CPU model differently from GCC.
+    export PORTABLE=baseline_rv64
     glibc_floor=2.30
     zig_arch=riscv64
     zig_sha=493512bdca485be3c6a9b0f69dcb4cbe4587f3af8e1be282fdd827108ba39930

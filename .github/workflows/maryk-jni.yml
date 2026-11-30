@@ -1,0 +1,189 @@
+name: Maryk RocksDB JNI
+
+on:
+  push:
+    branches: ['maryk-jni/**']
+    tags: ['maryk-jni-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maryk-jni-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.target }}
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: x86-glibc, platform: 'linux/386', family: manylinux, image: 'quay.io/pypa/manylinux_2_28_i686', library: librocksdbjni-linux32.so}
+          - {target: x64-glibc, platform: 'linux/amd64', family: manylinux, image: 'quay.io/pypa/manylinux_2_28_x86_64', library: librocksdbjni-linux64.so}
+          - {target: arm64-glibc, runner: ubuntu-24.04-arm, platform: 'linux/arm64', family: manylinux, image: 'quay.io/pypa/manylinux_2_28_aarch64', library: librocksdbjni-linux-aarch64.so}
+          - {target: ppc64le-glibc, emulate: true, platform: 'linux/ppc64le', family: manylinux, image: 'quay.io/pypa/manylinux_2_28_ppc64le', library: librocksdbjni-linux-ppc64le.so}
+          - {target: s390x-glibc, emulate: true, platform: 'linux/s390x', family: manylinux, image: 'quay.io/pypa/manylinux_2_28_s390x', library: librocksdbjni-linux-s390x.so}
+          - {target: riscv64-glibc, emulate: true, platform: 'linux/riscv64', family: debian, image: 'debian:trixie-slim', library: librocksdbjni-linux-riscv64.so}
+          - {target: x86-musl, platform: 'linux/386', family: alpine, image: 'alpine:3.23', library: librocksdbjni-linux32-musl.so}
+          - {target: x64-musl, platform: 'linux/amd64', family: alpine, image: 'alpine:3.23', library: librocksdbjni-linux64-musl.so}
+          - {target: arm64-musl, runner: ubuntu-24.04-arm, platform: 'linux/arm64', family: alpine, image: 'alpine:3.23', library: librocksdbjni-linux-aarch64-musl.so}
+          - {target: ppc64le-musl, emulate: true, platform: 'linux/ppc64le', family: alpine, image: 'alpine:3.23', library: librocksdbjni-linux-ppc64le-musl.so}
+          - {target: s390x-musl, emulate: true, platform: 'linux/s390x', family: alpine, image: 'alpine:3.23', library: librocksdbjni-linux-s390x-musl.so}
+          - {target: riscv64-musl, emulate: true, platform: 'linux/riscv64', family: alpine, image: 'alpine:3.23', library: librocksdbjni-linux-riscv64-musl.so}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        if: matrix.emulate
+        with:
+          platforms: ppc64le,s390x,riscv64
+      - name: Build and verify JNI
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          IMAGE: ${{ matrix.image }}
+          FAMILY: ${{ matrix.family }}
+          LIBRARY: ${{ matrix.library }}
+        run: |
+          docker run --rm --platform "$PLATFORM" -v "$PWD:/src" -w /src --entrypoint /bin/sh "$IMAGE" -ec '
+            if [ "$1" = alpine ]; then apk add --no-cache bash; fi
+            exec bash .github/scripts/build-maryk-jni.sh "$@"
+          ' -- "$FAMILY" "$LIBRARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-${{ matrix.target }}
+          path: jni-output/${{ matrix.library }}
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x86_64, runner: macos-15-intel}
+          - {arch: arm64, runner: macos-15}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: zulu
+          java-version: '17'
+      - name: Build and verify JNI
+        env:
+          LIBRARY: librocksdbjni-osx-${{ matrix.arch }}.jnilib
+        run: bash .github/scripts/build-maryk-jni.sh macos "$LIBRARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-macos-${{ matrix.arch }}
+          path: jni-output/librocksdbjni-osx-${{ matrix.arch }}.jnilib
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: zulu
+          java-version: '8'
+      - name: Build and verify JNI
+        shell: pwsh
+        run: .github/scripts/build-maryk-jni-windows.ps1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-windows-x64
+          path: jni-output/librocksdbjni-win64.dll
+          if-no-files-found: error
+
+  package:
+    name: Assemble and test release JARs
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: native-*
+          path: jni-output
+          merge-multiple: true
+      - name: Check release version
+        id: version
+        run: |
+          version=$(awk '/^#define ROCKSDB_(MAJOR|MINOR|PATCH) / { print $3 }' include/rocksdb/version.h | paste -sd . -)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "maryk-jni-v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match RocksDB $version" >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Build Java artifacts and test the combined JAR
+        run: bash .github/scripts/package-maryk-jni.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rocksdbjni-release
+          path: release/
+          if-no-files-found: error
+
+  github-release:
+    if: github.repository == 'marykdb/rocksdb' && startsWith(github.ref, 'refs/tags/maryk-jni-v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: rocksdbjni-release
+          path: release
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          (cd release && sha256sum --check SHA256SUMS)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists."
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "RocksDB JNI $VERSION" \
+            --notes "JVM distribution built from Meta RocksDB v$VERSION. Maven coordinate: io.maryk.rocksdb:rocksdbjni:$VERSION."
+
+  maven-central:
+    if: github.repository == 'marykdb/rocksdb' && startsWith(github.ref, 'refs/tags/maryk-jni-v')
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: rocksdbjni-release
+          path: release
+      - name: Sign and publish to Maven Central
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          CENTRAL_USERNAME: ${{ secrets.MAVENCENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.MAVENCENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.MARYK_SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.MARYK_SIGNING_PASSWORD }}
+        run: bash .github/scripts/publish-maryk-jni.sh "$VERSION"

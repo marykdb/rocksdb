@@ -779,6 +779,7 @@ extern ROCKSDB_LIBRARY_API void rocksdb_create_iterators(
     rocksdb_column_family_handle_t** column_families,
     rocksdb_iterator_t** iterators, size_t size, char** errptr);
 
+/* Returns NULL when the engine cannot take a snapshot. */
 extern ROCKSDB_LIBRARY_API const rocksdb_snapshot_t* rocksdb_create_snapshot(
     rocksdb_t* db);
 
@@ -4374,6 +4375,13 @@ rocksdb_transaction_get_pinned_for_update_cf(
     rocksdb_transaction_t* txn, const rocksdb_readoptions_t* options,
     rocksdb_column_family_handle_t* column_family, const char* key, size_t klen,
     unsigned char exclusive, char** errptr);
+
+/* Like the legacy pinned getter, with explicit transaction snapshot validation. */
+extern ROCKSDB_LIBRARY_API rocksdb_pinnableslice_t*
+rocksdb_transaction_get_pinned_for_update_cf_with_validation(
+    rocksdb_transaction_t* txn, const rocksdb_readoptions_t* options,
+    rocksdb_column_family_handle_t* column_family, const char* key, size_t klen,
+    unsigned char exclusive, bool do_validate, char** errptr);
 
 extern ROCKSDB_LIBRARY_API void rocksdb_transaction_multi_get(
     rocksdb_transaction_t* txn, const rocksdb_readoptions_t* options,

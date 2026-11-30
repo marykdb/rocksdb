@@ -2128,7 +2128,7 @@ static void TestTransactionDbDispatch(void) {
       rocksdb_writebatch_t* batch = rocksdb_writebatch_create();
       rocksdb_writebatch_put_cf(batch, cf, "added", 5, "v", 1, &err);
       CheckNoError(err);
-      rocksdb_writebatch_delete_cf(batch, cf, "k", 1, &err);
+      rocksdb_writebatch_singledelete_cf(batch, cf, "k", 1, &err);
       CheckNoError(err);
       rocksdb_write(view, wo, batch, &err);
       CheckCondition(err != NULL && strstr(err, "Operation timed out") != NULL);
@@ -2167,6 +2167,30 @@ static void TestTransactionDbDispatch(void) {
         rocksdb_transaction_destroy(tx);
         CheckGetCF(view, ro, cf, "hidden", "pending");
       }
+    }
+    if (policy == 0) {
+      rocksdb_column_family_handle_t* cf = families[1];
+      rocksdb_put_cf(view, wo, cf, "snapshot", 8, "old", 3, &err);
+      CheckNoError(err);
+      rocksdb_transaction_options_set_set_snapshot(txo, 1);
+      rocksdb_transaction_t* tx = rocksdb_transaction_begin(db, wo, txo, NULL);
+      rocksdb_transaction_options_set_set_snapshot(txo, 0);
+      rocksdb_put_cf(view, wo, cf, "snapshot", 8, "new", 3, &err);
+      CheckNoError(err);
+      rocksdb_pinnableslice_t* pinned = rocksdb_transaction_get_pinned_for_update_cf(
+          tx, ro, cf, "snapshot", 8, 1, &err);
+      CheckCondition(pinned == NULL && err != NULL &&
+                     strstr(err, "Resource busy") != NULL);
+      Free(&err);
+      pinned = rocksdb_transaction_get_pinned_for_update_cf_with_validation(
+          tx, ro, cf, "snapshot", 8, 1, false, &err);
+      CheckNoError(err);
+      CheckCondition(pinned != NULL);
+      size_t pinned_size;
+      const char* pinned_value = rocksdb_pinnableslice_value(pinned, &pinned_size);
+      CheckEqual("new", pinned_value, pinned_size);
+      rocksdb_pinnableslice_destroy(pinned);
+      rocksdb_transaction_destroy(tx);
     }
     rocksdb_column_family_handle_destroy(families[1]);
     rocksdb_column_family_handle_destroy(families[0]);
@@ -3854,7 +3878,7 @@ int main(int argc, char** argv) {
     CheckNoError(err);
     rocksdb_put(db, woptions, s_key, 8, value1, 8, &err);
     snap = rocksdb_create_snapshot(db);
-    assert(snap != NULL);
+    CheckCondition(snap == NULL);
     rocksdb_put(db, woptions, s_key, 8, value2, 8, &err);
     CheckNoError(err);
     rocksdb_readoptions_set_snapshot(roptions, snap);

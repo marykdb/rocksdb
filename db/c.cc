@@ -3310,13 +3310,20 @@ void rocksdb_create_iterators(rocksdb_t* db, rocksdb_readoptions_t* opts,
 }
 
 const rocksdb_snapshot_t* rocksdb_create_snapshot(rocksdb_t* db) {
-  rocksdb_snapshot_t* result = new rocksdb_snapshot_t;
-  result->rep = db->rep->GetSnapshot();
+  const Snapshot* snapshot = db->rep->GetSnapshot();
+  if (snapshot == nullptr) {
+    return nullptr;
+  }
+  auto* result = new rocksdb_snapshot_t;
+  result->rep = snapshot;
   return result;
 }
 
 void rocksdb_release_snapshot(rocksdb_t* db,
                               const rocksdb_snapshot_t* snapshot) {
+  if (snapshot == nullptr) {
+    return;
+  }
   db->rep->ReleaseSnapshot(snapshot->rep);
   delete snapshot;
 }
@@ -13214,9 +13221,19 @@ rocksdb_pinnableslice_t* rocksdb_transaction_get_pinned_for_update_cf(
     rocksdb_transaction_t* txn, const rocksdb_readoptions_t* options,
     rocksdb_column_family_handle_t* column_family, const char* key, size_t klen,
     unsigned char exclusive, char** errptr) {
+  return rocksdb_transaction_get_pinned_for_update_cf_with_validation(
+      txn, options, column_family, key, klen, exclusive, true, errptr);
+}
+
+rocksdb_pinnableslice_t*
+rocksdb_transaction_get_pinned_for_update_cf_with_validation(
+    rocksdb_transaction_t* txn, const rocksdb_readoptions_t* options,
+    rocksdb_column_family_handle_t* column_family, const char* key, size_t klen,
+    unsigned char exclusive, bool do_validate, char** errptr) {
   rocksdb_pinnableslice_t* v = new (rocksdb_pinnableslice_t);
   Status s = txn->rep->GetForUpdate(options->rep, column_family->rep,
-                                    Slice(key, klen), &v->rep, exclusive);
+                                   Slice(key, klen), &v->rep, exclusive,
+                                   do_validate);
   if (!s.ok()) {
     delete (v);
     if (!s.IsNotFound()) {

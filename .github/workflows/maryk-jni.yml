@@ -76,6 +76,8 @@ jobs:
         with:
           distribution: zulu
           java-version: '17'
+      - name: Select the upstream release toolchain
+        run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
       - name: Build and verify JNI
         env:
           LIBRARY: librocksdbjni-osx-${{ matrix.arch }}.jnilib

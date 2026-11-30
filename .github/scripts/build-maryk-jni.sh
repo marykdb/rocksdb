@@ -59,13 +59,14 @@ if [[ "$javac_version" != 'javac 1.8.'* ]]; then
   java_flags='--release 8'
 fi
 
+# Older glibc build images ship curl without --retry-all-errors.
+make_args=(JAVAC_ARGS="$java_flags" 'CURL_DOWNLOAD=curl --fail --location --retry 3')
 if [[ "$platform" == macos ]]; then
-  export MACOSX_DEPLOYMENT_TARGET=11.0
   arch=${library#librocksdbjni-osx-}
-  make -j3 J=3 JAVAC_ARGS="$java_flags" "rocksdbjavastaticosx_arch_${arch%.jnilib}"
+  make -j3 J=3 "${make_args[@]}" "rocksdbjavastaticosx_arch_${arch%.jnilib}"
 else
   static_flags='-pthread -lrt -ldl -static-libstdc++ -static-libgcc'
-  make -j4 J=4 JAVAC_ARGS="$java_flags" ROCKSDBJNILIB="$library" \
+  make -j4 J=4 "${make_args[@]}" ROCKSDBJNILIB="$library" \
     JAVA_STATIC_LDFLAGS="$static_flags -Wl,-Bstatic -latomic -Wl,-Bdynamic" rocksdbjavastatic
 fi
 

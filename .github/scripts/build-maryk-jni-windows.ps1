@@ -12,17 +12,13 @@ $installed = Join-Path $env:RUNNER_TEMP 'rocksdb-vcpkg'
   snappy:x64-windows-static zlib:x64-windows-static lz4:x64-windows-static zstd:x64-windows-static
 
 foreach ($codec in @('SNAPPY', 'ZLIB', 'LZ4', 'ZSTD')) {
-  $library = @{
-    SNAPPY = 'snappy.lib'
-    ZLIB = 'zlib.lib'
-    LZ4 = 'lz4.lib'
-    ZSTD = 'zstd.lib'
-  }[$codec]
-  [Environment]::SetEnvironmentVariable("${codec}_INCLUDE", "$installed/x64-windows-static/include")
-  $releaseLibrary = Join-Path "$installed/x64-windows-static/lib" $library
-  if (!(Test-Path $releaseLibrary)) {
-    throw "Missing static codec library $releaseLibrary"
+  $manifest = Get-ChildItem "$installed/vcpkg/info/$($codec.ToLowerInvariant())_*_x64-windows-static.list"
+  $libraries = @(Get-Content $manifest.FullName | Where-Object { $_ -match '^x64-windows-static/lib/[^/]+\.lib$' })
+  if ($libraries.Count -ne 1) {
+    throw "Expected one static release library for $codec"
   }
+  $releaseLibrary = Join-Path $installed $libraries[0]
+  [Environment]::SetEnvironmentVariable("${codec}_INCLUDE", "$installed/x64-windows-static/include")
   [Environment]::SetEnvironmentVariable("${codec}_LIB_RELEASE", $releaseLibrary)
 }
 

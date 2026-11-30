@@ -209,6 +209,40 @@ TEST_P(TransactionTest, TestTxnRespectBoundsInReadOption) {
   delete ro.iterate_upper_bound;
 }
 
+TEST_P(TransactionTest, BatchSingleDeleteHonorsLocks) {
+  if (txn_db_options.write_policy != WRITE_COMMITTED) {
+    return;
+  }
+
+  const WriteOptions writes;
+  const ReadOptions reads;
+  ColumnFamilyHandle* other_handle = nullptr;
+  ASSERT_OK(db->CreateColumnFamily(ColumnFamilyOptions(), "other", &other_handle));
+  std::unique_ptr<ColumnFamilyHandle> other(other_handle);
+  for (ColumnFamilyHandle* cf : {db->DefaultColumnFamily(), other.get()}) {
+    SCOPED_TRACE(cf->GetName());
+    ASSERT_OK(db->Put(writes, cf, "locked", "original"));
+    std::unique_ptr<Transaction> holder(db->BeginTransaction(writes));
+    std::string value;
+    ASSERT_OK(holder->GetForUpdate(reads, cf, "locked", &value));
+    ASSERT_EQ("original", value);
+
+    WriteBatch batch;
+    ASSERT_OK(batch.Put(cf, "other-key", "new"));
+    ASSERT_OK(batch.SingleDelete(cf, "locked"));
+    ASSERT_TRUE(db->Write(writes, &batch).IsTimedOut());
+    ASSERT_OK(db->Get(reads, cf, "locked", &value));
+    ASSERT_EQ("original", value);
+    ASSERT_TRUE(db->Get(reads, cf, "other-key", &value).IsNotFound());
+
+    ASSERT_OK(holder->Rollback());
+    ASSERT_OK(db->Write(writes, &batch));
+    ASSERT_TRUE(db->Get(reads, cf, "locked", &value).IsNotFound());
+    ASSERT_OK(db->Get(reads, cf, "other-key", &value));
+    ASSERT_EQ("new", value);
+  }
+}
+
 TEST_P(TransactionTest, DoubleEmptyWrite) {
   WriteOptions write_options;
   write_options.sync = true;

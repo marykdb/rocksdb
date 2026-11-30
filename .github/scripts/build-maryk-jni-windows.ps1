@@ -7,6 +7,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 # Match the codecs supported by the upstream Windows build and link them statically.
+$env:VCPKG_FORCE_SYSTEM_BINARIES = '1'
+$env:VCPKG_KEEP_ENV_VARS = 'PATH'
 $installed = Join-Path $env:RUNNER_TEMP 'rocksdb-vcpkg'
 & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install --classic "--x-install-root=$installed" `
   snappy:x64-windows-static zlib:x64-windows-static lz4:x64-windows-static zstd:x64-windows-static

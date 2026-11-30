@@ -31,7 +31,7 @@ case "$platform" in
       librocksdbjni-linux32-musl.so) jdk=openjdk8 ;;
       librocksdbjni-linux-riscv64-musl.so) jdk=openjdk21 ;;
     esac
-    apk add --no-cache bash build-base cmake curl file git linux-headers openssl "$jdk"
+    apk add --no-cache bash build-base cmake curl file git linux-headers openssl perl "$jdk"
     ;;
   macos) ;;
   *) exit 2 ;;
@@ -59,8 +59,8 @@ if [[ "$javac_version" != 'javac 1.8.'* ]]; then
   java_flags='--release 8'
 fi
 
-# Older glibc build images ship curl without --retry-all-errors.
-make_args=(JAVAC_ARGS="$java_flags" 'CURL_DOWNLOAD=curl --fail --location --retry 3')
+downloader="bash $PWD/.github/scripts/download-maryk-jni-dependency.sh"
+make_args=(JAVAC_ARGS="$java_flags" CURL_DOWNLOAD="$downloader")
 if [[ "$platform" == macos ]]; then
   arch=${library#librocksdbjni-osx-}
   make -j3 J=3 "${make_args[@]}" "rocksdbjavastaticosx_arch_${arch%.jnilib}"

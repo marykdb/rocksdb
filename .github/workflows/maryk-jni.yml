@@ -4,14 +4,13 @@ on:
   push:
     branches: ['maryk-jni/**']
     tags: ['maryk-jni-v*']
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: maryk-jni-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
   linux:

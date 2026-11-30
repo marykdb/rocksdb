@@ -22,11 +22,19 @@ foreach ($codec in @('SNAPPY', 'ZLIB', 'LZ4', 'ZSTD')) {
   [Environment]::SetEnvironmentVariable("${codec}_LIB_RELEASE", $releaseLibrary)
 }
 
-cmake -S . -B jni-build -G 'Visual Studio 17 2022' -A x64 `
+$vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+$devShell = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+  -find 'Common7/Tools/Launch-VsDevShell.ps1'
+if (!$devShell) {
+  throw 'Visual Studio C++ toolchain was not found'
+}
+& $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+
+cmake -S . -B jni-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
   -DWITH_JNI=ON -DROCKSDB_BUILD_SHARED=OFF -DWITH_MD_LIBRARY=OFF `
   -DWITH_TESTS=OFF -DWITH_TOOLS=OFF -DWITH_BENCHMARK_TOOLS=OFF -DWITH_GFLAGS=OFF `
   -DWITH_SNAPPY=ON -DWITH_ZLIB=ON -DWITH_LZ4=ON -DWITH_ZSTD=ON -DPORTABLE=ON -DWIN_CI=ON
-cmake --build jni-build --config Release --target rocksdbjava --parallel 2
+cmake --build jni-build --target rocksdbjava --parallel 4
 
 $version = ((Select-String '^#define ROCKSDB_(MAJOR|MINOR|PATCH) (\d+)' include/rocksdb/version.h).Matches |
   ForEach-Object { $_.Groups[2].Value }) -join '.'
@@ -35,4 +43,4 @@ New-Item -ItemType Directory jni-output | Out-Null
 javac -cp $jar -d jni-output .github/scripts/MarykJniSmoke.java
 java -Xcheck:jni '-Djava.library.path=.' -cp "$jar;jni-output" MarykJniSmoke $version
 Remove-Item jni-output/MarykJniSmoke.class
-Copy-Item jni-build/java/Release/librocksdbjni-win64.dll jni-output/
+Copy-Item jni-build/java/librocksdbjni-win64.dll jni-output/

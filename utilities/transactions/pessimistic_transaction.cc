@@ -1101,6 +1101,9 @@ Status PessimisticTransaction::LockBatch(WriteBatch* batch,
       RecordKey(column_family_id, key);
       return Status::OK();
     }
+    Status SingleDeleteCF(uint32_t column_family_id, const Slice& key) override {
+      return DeleteCF(column_family_id, key);
+    }
   };
 
   // Iterating on this handler will add all keys in this batch into keys

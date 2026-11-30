@@ -23,7 +23,7 @@ case "$platform" in
     ;;
   debian)
     apt-get update
-    apt-get install -y --no-install-recommends build-essential cmake curl git file openjdk-21-jdk-headless
+    apt-get install -y --no-install-recommends build-essential cmake curl git file xz-utils openjdk-21-jdk-headless
     ;;
   alpine)
     jdk=openjdk17
@@ -61,18 +61,85 @@ fi
 
 downloader="bash $PWD/.github/scripts/download-maryk-jni-dependency.sh"
 make_args=(JAVAC_ARGS="$java_flags" CURL_DOWNLOAD="$downloader")
+static_flags='-pthread -lrt -ldl -static-libstdc++ -static-libgcc -Wl,-Bstatic -latomic -Wl,-Bdynamic'
+
+# These are the highest required glibc symbol versions in the official 11.8.1
+# distribution. Target them explicitly where the runner uses a newer libc.
+glibc_floor=
+zig_arch=
+case "$library" in
+  librocksdbjni-linux64.so)
+    glibc_floor=2.17
+    zig_arch=x86_64
+    zig_sha=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
+    ;;
+  librocksdbjni-linux-aarch64.so)
+    glibc_floor=2.17
+    zig_arch=aarch64
+    zig_sha=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f
+    ;;
+  librocksdbjni-linux-ppc64le.so)
+    glibc_floor=2.22
+    zig_arch=powerpc64le
+    zig_sha=e182c5f8d30fc7f97d17d2ffef1488826aa3afaa51e5f0dbe14c597a98b45778
+    ;;
+  librocksdbjni-linux-riscv64.so)
+    glibc_floor=2.30
+    zig_arch=riscv64
+    zig_sha=493512bdca485be3c6a9b0f69dcb4cbe4587f3af8e1be282fdd827108ba39930
+    ;;
+  librocksdbjni-linux-s390x.so)
+    glibc_floor=2.17
+    zig_arch=s390x
+    zig_sha=cd4b295f43b1b7ca3d603368caea82dbd00fce6691affb7527e607c0b6eafe8e
+    ;;
+  librocksdbjni-linux32.so)
+    glibc_floor=2.28
+    ;;
+esac
+if [[ -n "$zig_arch" ]]; then
+  zig_dir=$(mktemp -d)
+  trap 'rm -rf "$zig_dir"' EXIT
+  zig_version=0.15.2
+  zig_archive="zig-$zig_arch-linux-$zig_version.tar.xz"
+  curl --fail --silent --show-error --location --retry 3 \
+    "https://ziglang.org/download/$zig_version/$zig_archive" -o "$zig_dir/$zig_archive"
+  printf '%s  %s\n' "$zig_sha" "$zig_dir/$zig_archive" | sha256sum --check
+  tar -xJf "$zig_dir/$zig_archive" -C "$zig_dir" --strip-components=1
+  for driver in cc c++; do
+    printf '#!/usr/bin/env bash\nexec "%s/zig" %s -target %s-linux-gnu.%s -fno-sanitize=all "$@"\n' \
+      "$zig_dir" "$driver" "$zig_arch" "$glibc_floor" > "$zig_dir/$driver"
+    chmod +x "$zig_dir/$driver"
+  done
+  export CC="$zig_dir/cc" CXX="$zig_dir/c++" ROCKSDB_NO_FAST_LINKER=1
+  make_args+=(CC="$CC" CXX="$CXX")
+  static_flags='-pthread -lrt -ldl -Wl,-z,defs'
+fi
 if [[ "$platform" == macos ]]; then
   arch=${library#librocksdbjni-osx-}
   make -j3 J=3 "${make_args[@]}" "rocksdbjavastaticosx_arch_${arch%.jnilib}"
 else
-  static_flags='-pthread -lrt -ldl -static-libstdc++ -static-libgcc'
   make -j4 J=4 "${make_args[@]}" ROCKSDBJNILIB="$library" \
-    JAVA_STATIC_LDFLAGS="$static_flags -Wl,-Bstatic -latomic -Wl,-Bdynamic" rocksdbjavastatic
+    JAVA_STATIC_LDFLAGS="$static_flags" rocksdbjavastatic
 fi
 
 mkdir -p jni-output
 cp "java/target/$library" jni-output/
 file "jni-output/$library"
+if [[ -n "$glibc_floor" ]]; then
+  required_versions=$(LC_ALL=C readelf --version-info "jni-output/$library" | \
+    sed -nE 's/.*Name: GLIBC_([^ ]+).*/\1/p')
+  if [[ -z "$required_versions" ]] || grep -qvE '^[0-9]+(\.[0-9]+)+$' <<< "$required_versions"; then
+    echo "$library has unexpected glibc version requirements" >&2
+    exit 1
+  fi
+  required_floor=$(sort -V <<< "$required_versions" | tail -1)
+  if [[ $(printf '%s\n' "$required_floor" "$glibc_floor" | sort -V | tail -1) != "$glibc_floor" ]]; then
+    echo "$library requires glibc $required_floor. The upper limit is $glibc_floor." >&2
+    exit 1
+  fi
+  echo "$library requires glibc $required_floor"
+fi
 jar cf jni-output/smoke.jar -C java/target/classes org -C jni-output "$library"
 javac -cp jni-output/smoke.jar -d jni-output .github/scripts/MarykJniSmoke.java
 version=$(awk '/^#define ROCKSDB_(MAJOR|MINOR|PATCH) / { print $3 }' include/rocksdb/version.h | paste -sd . -)

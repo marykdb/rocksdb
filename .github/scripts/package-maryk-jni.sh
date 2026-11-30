@@ -10,8 +10,8 @@ version=$(awk '/^#define ROCKSDB_(MAJOR|MINOR|PATCH) / { print $3 }' include/roc
 artifact="rocksdbjni-$version"
 mkdir -p release
 make -C java JAVAC_ARGS='--release 8' javadocs
-make ROCKSDB_JAVA_VERSION="$version" rocksdbjava_javadocs_jar rocksdbjava_sources_jar
-cp "java/target/$artifact-javadoc.jar" "java/target/$artifact-sources.jar" release/
+jar cf "release/$artifact-javadoc.jar" -C java/target/apidocs .
+jar cf "release/$artifact-sources.jar" -C java/src/main/java org
 
 libraries=(
   librocksdbjni-linux{32,64}{,-musl}.so
@@ -20,9 +20,9 @@ libraries=(
   librocksdbjni-win64.dll
 )
 diff -u <(printf '%s\n' "${libraries[@]}" | LC_ALL=C sort) \
-  <(find jni-output -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+  <(find jni-output -maxdepth 1 -type f -exec basename {} \; | LC_ALL=C sort)
 
-jar cf "release/$artifact.jar" -C java/target/classes org -C java HISTORY-JAVA.md -C java HISTORY-CPP.md -C jni-output .
+jar cf "release/$artifact.jar" -C java/target/classes org -C java HISTORY-JAVA.md -C jni-output .
 for library in "${libraries[@]}"; do
   classifier=${library#librocksdbjni-}
   classifier=${classifier%.*}
@@ -31,9 +31,9 @@ for library in "${libraries[@]}"; do
     linux-*) continue ;;
   esac
   jar cf "release/$artifact-$classifier.jar" -C java/target/classes org -C java HISTORY-JAVA.md \
-    -C java HISTORY-CPP.md -C jni-output "$library"
+    -C jni-output "$library"
 done
-jar cf "release/$artifact-osx.jar" -C java/target/classes org -C java HISTORY-JAVA.md -C java HISTORY-CPP.md \
+jar cf "release/$artifact-osx.jar" -C java/target/classes org -C java HISTORY-JAVA.md \
   -C jni-output librocksdbjni-osx-arm64.jnilib -C jni-output librocksdbjni-osx-x86_64.jnilib
 
 javac -cp "release/$artifact.jar" -d "${RUNNER_TEMP:-/tmp}" .github/scripts/MarykJniSmoke.java

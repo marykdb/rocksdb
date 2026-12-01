@@ -210,6 +210,19 @@ public class EnvironmentTest {
   }
 
   @Test
+  public void s390x() {
+    setEnvironmentClassFields("Linux", "s390x");
+    setEnvironmentClassField(MUSL_LIBC_FIELD_NAME, false);
+    assertThat(Environment.getJniLibraryFileName("rocksdb"))
+        .isEqualTo("librocksdbjni-linux-s390x.so");
+
+    setEnvironmentClassField(MUSL_LIBC_FIELD_NAME, true);
+    assertThat(Environment.getJniLibraryFileName("rocksdb"))
+        .isEqualTo("librocksdbjni-linux-s390x-musl.so");
+    setEnvironmentClassField(MUSL_LIBC_FIELD_NAME, false);
+  }
+
+  @Test
   public void linuxArch64() {
     setEnvironmentClassField(MUSL_LIBC_FIELD_NAME, false);
     setEnvironmentClassFields("Linux", "aarch64");

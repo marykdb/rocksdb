@@ -184,10 +184,8 @@ public class Environment {
   public static String getJniLibraryName(final String name) {
     if (isUnix()) {
       final String arch = is64Bit() ? "64" : "32";
-      if (isPowerPC() || isAarch64() || isRiscv64()) {
+      if (isPowerPC() || isAarch64() || isRiscv64() || isS390x()) {
         return String.format("%sjni-linux-%s%s", name, ARCH, getLibcPostfix());
-      } else if (isS390x()) {
-        return String.format("%sjni-linux-%s", name, ARCH);
       } else {
         return String.format("%sjni-linux%s%s", name, arch, getLibcPostfix());
       }

@@ -42,17 +42,37 @@ jobs:
         if: matrix.emulate
         with:
           platforms: ppc64le,s390x,riscv64
-      - name: Build and verify JNI
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        if: matrix.emulate
+        with:
+          distribution: zulu
+          java-version: '17'
+      - name: Cross-build JNI on the runner
+        if: matrix.emulate
+        env:
+          LIBRARY: ${{ matrix.library }}
+        run: |
+          if ! command -v llvm-strip >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y llvm
+          fi
+          bash .github/scripts/build-maryk-jni.sh cross "$LIBRARY"
+      - name: Build or verify JNI in the target environment
         env:
           PLATFORM: ${{ matrix.platform }}
           IMAGE: ${{ matrix.image }}
           FAMILY: ${{ matrix.family }}
           LIBRARY: ${{ matrix.library }}
+          EMULATE: ${{ matrix.emulate }}
         run: |
+          args=("$FAMILY" "$LIBRARY")
+          if [[ "$EMULATE" == true ]]; then
+            args+=(smoke)
+          fi
           docker run --rm --platform "$PLATFORM" -v "$PWD:/src" -w /src --entrypoint /bin/sh "$IMAGE" -ec '
             if [ "$1" = alpine ]; then apk add --no-cache bash; fi
             exec bash .github/scripts/build-maryk-jni.sh "$@"
-          ' -- "$FAMILY" "$LIBRARY"
+          ' -- "${args[@]}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: native-${{ matrix.target }}

@@ -613,32 +613,6 @@
         },
         {
           "kind": "status_method",
-          "name": "rocksdb_pause_background_work",
-          "call_expr": "db->rep->PauseBackgroundWork",
-          "params": [
-            {
-              "kind": "scalar",
-              "c_type": "rocksdb_t*",
-              "name": "db"
-            }
-          ],
-          "method_args": []
-        },
-        {
-          "kind": "status_method",
-          "name": "rocksdb_continue_background_work",
-          "call_expr": "db->rep->ContinueBackgroundWork",
-          "params": [
-            {
-              "kind": "scalar",
-              "c_type": "rocksdb_t*",
-              "name": "db"
-            }
-          ],
-          "method_args": []
-        },
-        {
-          "kind": "status_method",
           "name": "rocksdb_disable_file_deletions",
           "call_expr": "db->rep->DisableFileDeletions",
           "params": [
@@ -752,7 +726,7 @@
           "method_args": []
         },
         {
-          "kind": "void_method",
+          "kind": "status_method",
           "name": "rocksdb_writebatch_put",
           "call_expr": "b->rep.Put",
           "params": [
@@ -778,7 +752,7 @@
           ]
         },
         {
-          "kind": "void_method",
+          "kind": "status_method",
           "name": "rocksdb_writebatch_put_cf",
           "call_expr": "b->rep.Put",
           "params": [
@@ -810,7 +784,7 @@
           ]
         },
         {
-          "kind": "void_method",
+          "kind": "status_method",
           "name": "rocksdb_writebatch_delete",
           "call_expr": "b->rep.Delete",
           "params": [
@@ -830,7 +804,7 @@
           ]
         },
         {
-          "kind": "void_method",
+          "kind": "status_method",
           "name": "rocksdb_writebatch_put_log_data",
           "call_expr": "b->rep.PutLogData",
           "params": [
@@ -1727,6 +1701,65 @@
           "value_type": "int",
           "value_name": "v",
           "field": "opt->rep.report_bg_io_stats"
+        }
+      ]
+    },
+    {
+      "name": "CompactionOptions legacy",
+      "functions": [
+        {
+          "kind": "field_setter",
+          "name": "rocksdb_compactionoptions_fifo_set_max_data_files_size",
+          "receiver_type": "rocksdb_compactionoptions_fifo_t*",
+          "receiver_name": "options",
+          "value_type": "uint64_t",
+          "value_name": "v",
+          "field": "options->rep.max_data_files_size",
+          "value_expr": "v"
+        },
+        {
+          "kind": "field_getter",
+          "name": "rocksdb_compactionoptions_fifo_get_max_data_files_size",
+          "receiver_type": "const rocksdb_compactionoptions_fifo_t*",
+          "receiver_name": "options",
+          "return_type": "uint64_t",
+          "expr": "options->rep.max_data_files_size"
+        },
+        {
+          "kind": "field_setter",
+          "name": "rocksdb_compactionoptions_fifo_set_use_kv_ratio_compaction",
+          "receiver_type": "rocksdb_compactionoptions_fifo_t*",
+          "receiver_name": "options",
+          "value_type": "unsigned char",
+          "value_name": "v",
+          "field": "options->rep.use_kv_ratio_compaction",
+          "value_expr": "v != 0"
+        },
+        {
+          "kind": "field_getter",
+          "name": "rocksdb_compactionoptions_fifo_get_use_kv_ratio_compaction",
+          "receiver_type": "const rocksdb_compactionoptions_fifo_t*",
+          "receiver_name": "options",
+          "return_type": "unsigned char",
+          "expr": "options->rep.use_kv_ratio_compaction"
+        },
+        {
+          "kind": "field_setter",
+          "name": "rocksdb_compactionoptions_universal_set_allow_trivial_move",
+          "receiver_type": "rocksdb_compactionoptions_universal_t*",
+          "receiver_name": "options",
+          "value_type": "unsigned char",
+          "value_name": "v",
+          "field": "options->rep->allow_trivial_move",
+          "value_expr": "v != 0"
+        },
+        {
+          "kind": "field_getter",
+          "name": "rocksdb_compactionoptions_universal_get_allow_trivial_move",
+          "receiver_type": "const rocksdb_compactionoptions_universal_t*",
+          "receiver_name": "options",
+          "return_type": "unsigned char",
+          "expr": "options->rep->allow_trivial_move"
         }
       ]
     }

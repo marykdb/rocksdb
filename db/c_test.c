@@ -83,6 +83,51 @@ static const char* GetTempDir(void) {
     abort();                                                              \
   }
 
+typedef struct LoggerCallbackState {
+  int destructor_called;
+  int callback_called;
+  int last_level;
+} LoggerCallbackState;
+
+static void TestLoggerDestructor(void* state) {
+  LoggerCallbackState* logger_state = (LoggerCallbackState*)state;
+  if (logger_state != NULL) {
+    logger_state->destructor_called += 1;
+  }
+}
+
+static void TestLoggerCallback(void* state, int info_log_level,
+                               const char* message) {
+  LoggerCallbackState* logger_state = (LoggerCallbackState*)state;
+  if (logger_state != NULL) {
+    logger_state->callback_called += 1;
+    logger_state->last_level = info_log_level;
+  }
+  (void)message;
+}
+
+typedef struct TableFilterState {
+  int destructor_called;
+  int callback_called;
+} TableFilterState;
+
+static void TestTableFilterDestructor(void* state) {
+  TableFilterState* filter_state = (TableFilterState*)state;
+  if (filter_state != NULL) {
+    filter_state->destructor_called += 1;
+  }
+}
+
+static unsigned char TestTableFilterCallback(
+    void* state, const rocksdb_tableproperties_t* props) {
+  TableFilterState* filter_state = (TableFilterState*)state;
+  if (filter_state != NULL) {
+    filter_state->callback_called += 1;
+  }
+  (void)props;
+  return 1;
+}
+
 static void CheckEqual(const char* expected, const char* v, size_t n) {
   if (expected == NULL && v == NULL) {
     // ok
@@ -177,6 +222,199 @@ static void CheckPinGetCF(rocksdb_t* db, const rocksdb_readoptions_t* options,
   val = rocksdb_pinnableslice_value(p, &val_len);
   CheckEqual(expected, val, val_len);
   rocksdb_pinnableslice_destroy(p);
+}
+
+typedef struct {
+  int flush_called;
+  uint8_t flush_reason;
+  uint64_t flush_cf_id;
+  uint64_t flush_thread_id;
+  int flush_job_id;
+  int compaction_called;
+  uint64_t compaction_thread_id;
+  int compaction_job_id;
+  uint8_t compaction_compression;
+  uint64_t compaction_stats_num_records_replaced;
+  uint64_t compaction_stats_file_write_nanos;
+  int table_props_present;
+  uint64_t table_props_data_size;
+  uint64_t table_props_data_size_get;
+  uint64_t table_props_num_entries;
+  uint64_t table_props_creation_time;
+  size_t table_props_cf_name_len;
+  char table_props_cf_name[64];
+  size_t table_props_comparator_len;
+  char table_props_comparator[64];
+  size_t table_props_compression_len;
+  char table_props_compression[64];
+  int external_ingest_called;
+  size_t external_file_path_len;
+  char external_file_path[256];
+  uint64_t external_global_seqno;
+  int external_table_props_present;
+  uint64_t external_table_props_num_entries;
+} listener_ctx_t;
+
+static listener_ctx_t g_listener_ctx;
+
+static void TestEventListenerDestructor(void* state) { (void)state; }
+
+static void TestOnFlushBegin(void* state, rocksdb_t* db,
+                             const rocksdb_flushjobinfo_t* info) {
+  (void)state;
+  (void)db;
+  (void)info;
+}
+
+static void TestOnFlushCompleted(void* state, rocksdb_t* db,
+                                 const rocksdb_flushjobinfo_t* info) {
+  listener_ctx_t* ctx = (listener_ctx_t*)state;
+  (void)db;
+  ctx->flush_called++;
+  ctx->flush_reason = rocksdb_flushjobinfo_flush_reason(info);
+  ctx->flush_cf_id = rocksdb_flushjobinfo_cf_id(info);
+  ctx->flush_thread_id = rocksdb_flushjobinfo_thread_id(info);
+  ctx->flush_job_id = rocksdb_flushjobinfo_job_id(info);
+  const rocksdb_tableproperties_t* props =
+      rocksdb_flushjobinfo_table_properties(info);
+  ctx->table_props_present = props != NULL;
+  if (props != NULL) {
+    ctx->table_props_data_size = rocksdb_tableproperties_data_size(props);
+    ctx->table_props_data_size_get =
+        rocksdb_tableproperties_get_data_size(props);
+    ctx->table_props_num_entries = rocksdb_tableproperties_num_entries(props);
+    ctx->table_props_creation_time =
+        rocksdb_tableproperties_creation_time(props);
+    size_t cf_len = 0;
+    const char* cf_name =
+        rocksdb_tableproperties_column_family_name(props, &cf_len);
+    if (cf_name != NULL && cf_len < sizeof(ctx->table_props_cf_name)) {
+      ctx->table_props_cf_name_len = cf_len;
+      memcpy(ctx->table_props_cf_name, cf_name, cf_len);
+      ctx->table_props_cf_name[cf_len] = '\0';
+    } else {
+      ctx->table_props_cf_name_len = 0;
+      ctx->table_props_cf_name[0] = '\0';
+    }
+    size_t comparator_len = 0;
+    const char* comparator =
+        rocksdb_tableproperties_comparator_name(props, &comparator_len);
+    if (comparator != NULL &&
+        comparator_len < sizeof(ctx->table_props_comparator)) {
+      ctx->table_props_comparator_len = comparator_len;
+      memcpy(ctx->table_props_comparator, comparator, comparator_len);
+      ctx->table_props_comparator[comparator_len] = '\0';
+    } else {
+      ctx->table_props_comparator_len = 0;
+      ctx->table_props_comparator[0] = '\0';
+    }
+    size_t compression_len = 0;
+    const char* compression =
+        rocksdb_tableproperties_compression_name(props, &compression_len);
+    if (compression != NULL &&
+        compression_len < sizeof(ctx->table_props_compression)) {
+      ctx->table_props_compression_len = compression_len;
+      memcpy(ctx->table_props_compression, compression, compression_len);
+      ctx->table_props_compression[compression_len] = '\0';
+    } else {
+      ctx->table_props_compression_len = 0;
+      ctx->table_props_compression[0] = '\0';
+    }
+  } else {
+    ctx->table_props_data_size = 0;
+    ctx->table_props_data_size_get = 0;
+    ctx->table_props_num_entries = 0;
+    ctx->table_props_creation_time = 0;
+    ctx->table_props_cf_name_len = 0;
+    ctx->table_props_cf_name[0] = '\0';
+    ctx->table_props_comparator_len = 0;
+    ctx->table_props_comparator[0] = '\0';
+    ctx->table_props_compression_len = 0;
+    ctx->table_props_compression[0] = '\0';
+  }
+}
+
+static void TestOnCompactionBegin(void* state, rocksdb_t* db,
+                                  const rocksdb_compactionjobinfo_t* info) {
+  (void)state;
+  (void)db;
+  (void)info;
+}
+
+static void TestOnCompactionCompleted(void* state, rocksdb_t* db,
+                                      const rocksdb_compactionjobinfo_t* info) {
+  listener_ctx_t* ctx = (listener_ctx_t*)state;
+  (void)db;
+  ctx->compaction_called++;
+  ctx->compaction_thread_id = rocksdb_compactionjobinfo_thread_id(info);
+  ctx->compaction_job_id = rocksdb_compactionjobinfo_job_id(info);
+  ctx->compaction_compression = rocksdb_compactionjobinfo_compression(info);
+  ctx->compaction_stats_num_records_replaced =
+      rocksdb_compactionjobstats_num_records_replaced(info);
+  ctx->compaction_stats_file_write_nanos =
+      rocksdb_compactionjobstats_file_write_nanos(info);
+}
+
+static void TestOnSubcompactionBegin(
+    void* state, const rocksdb_subcompactionjobinfo_t* info) {
+  (void)state;
+  (void)info;
+}
+
+static void TestOnSubcompactionCompleted(
+    void* state, const rocksdb_subcompactionjobinfo_t* info) {
+  (void)state;
+  (void)info;
+}
+
+static void TestOnExternalFileIngested(
+    void* state, rocksdb_t* db,
+    const rocksdb_externalfileingestioninfo_t* info) {
+  listener_ctx_t* ctx = (listener_ctx_t*)state;
+  (void)db;
+  ctx->external_ingest_called++;
+  size_t path_len = 0;
+  const char* external_path =
+      rocksdb_externalfileingestioninfo_external_file_path(info, &path_len);
+  if (external_path != NULL && path_len < sizeof(ctx->external_file_path)) {
+    ctx->external_file_path_len = path_len;
+    memcpy(ctx->external_file_path, external_path, path_len);
+    ctx->external_file_path[path_len] = '\0';
+  } else {
+    ctx->external_file_path_len = 0;
+    ctx->external_file_path[0] = '\0';
+  }
+  ctx->external_global_seqno =
+      rocksdb_externalfileingestioninfo_global_seqno(info);
+  const rocksdb_tableproperties_t* props =
+      rocksdb_externalfileingestioninfo_table_properties(info);
+  if (props != NULL) {
+    ctx->external_table_props_present = 1;
+    ctx->external_table_props_num_entries =
+        rocksdb_tableproperties_num_entries(props);
+  } else {
+    ctx->external_table_props_present = 0;
+    ctx->external_table_props_num_entries = 0;
+  }
+}
+
+static void TestOnBackgroundError(void* state, uint32_t reason,
+                                  const char* status) {
+  (void)state;
+  (void)reason;
+  (void)status;
+}
+
+static void TestOnStallConditionsChanged(void* state,
+                                         const rocksdb_writestallinfo_t* info) {
+  (void)state;
+  (void)info;
+}
+
+static void TestOnMemtableSealed(void* state,
+                                 const rocksdb_memtableinfo_t* info) {
+  (void)state;
+  (void)info;
 }
 
 static void CheckMultiGetValues(size_t num_keys, char** values,
@@ -563,23 +801,23 @@ static rocksdb_compactionfilter_t* CFilterCreate(
                                          CFilterName);
 }
 
-typedef struct TableFilterState {
+typedef struct CallbackTableFilterState {
   int calls;
   int saw_entries_1;
   int saw_entries_2;
   int saw_entries_3;
   uint64_t hidden_num_entries;
   int destructor_calls;
-} TableFilterState;
+} CallbackTableFilterState;
 
-static void TableFilterStateDestroy(void* arg) {
-  TableFilterState* state = (TableFilterState*)arg;
+static void CallbackTableFilterStateDestroy(void* arg) {
+  CallbackTableFilterState* state = (CallbackTableFilterState*)arg;
   state->destructor_calls++;
 }
 
 static unsigned char TableFilterCallback(
     void* arg, const rocksdb_table_properties_t* props) {
-  TableFilterState* state = (TableFilterState*)arg;
+  CallbackTableFilterState* state = (CallbackTableFilterState*)arg;
   uint64_t num_entries = rocksdb_table_properties_num_entries(props);
   size_t cf_name_len = 0;
   const char* cf_name =
@@ -648,7 +886,7 @@ static void ListenerOnFlushCompleted(void* arg, rocksdb_t* db,
 
   (void)db;
   CheckEqual("default", cf_name, cf_name_len);
-  props = rocksdb_flushjobinfo_table_properties(info);
+  props = rocksdb_flushjobinfo_table_properties_view(info);
   num_entries = rocksdb_table_properties_num_entries(props);
   CheckCondition(1 == rocksdb_table_properties_has_key_largest_seqno(props));
   CheckCondition(1 == rocksdb_table_properties_has_key_smallest_seqno(props));
@@ -750,7 +988,7 @@ static void ListenerOnExternalFileIngested(
   const char* external_path =
       rocksdb_externalfileingestioninfo_external_file_path(info, &path_len);
   const rocksdb_table_properties_t* props =
-      rocksdb_externalfileingestioninfo_table_properties(info);
+      rocksdb_externalfileingestioninfo_table_properties_view(info);
 
   (void)db;
   CheckEqual(state->expected_external_file_path, external_path, path_len);
@@ -759,7 +997,7 @@ static void ListenerOnExternalFileIngested(
 }
 
 static void ListenerOnBackgroundError(void* state, uint32_t reason,
-                                      rocksdb_status_ptr_t* status) {
+                                      const char* status) {
   (void)state;
   (void)reason;
   (void)status;
@@ -823,7 +1061,6 @@ static int WalFilterLogRecordFound(void* arg, unsigned long long log_number,
   (void)log_number;
   (void)log_file_name;
   (void)log_file_name_len;
-  (void)new_batch;
 
   CheckCondition(rocksdb_writebatch_count((rocksdb_writebatch_t*)batch) == 1);
   *batch_changed = 0;
@@ -831,6 +1068,10 @@ static int WalFilterLogRecordFound(void* arg, unsigned long long log_number,
   if (state->log_record_calls == 1) {
     return rocksdb_wal_filter_ignore_current_record;
   }
+  char* err = NULL;
+  rocksdb_writebatch_put(new_batch, "k2", 2, "filtered", 8, &err);
+  CheckNoError(err);
+  *batch_changed = 1;
   return rocksdb_wal_filter_continue_processing;
 }
 
@@ -1365,6 +1606,993 @@ static rocksdb_compactionservice_scheduleresponse_t* NullSchedule(
 // so it can use the test harness.
 #include "c_api_gen/c_generated_roundtrip_tests.c.inc"
 
+static void TestTableRangeWrappers(void) {
+  char path[240];
+  char* err = NULL;
+  uint64_t count, bytes;
+  const char keys[][3] = {
+      {'a', 0, 'a'}, {'a', 0, 'b'}, {'a', 0, 'c'}, {'a', 0, 'd'}};
+  const char* starts[] = {keys[1]};
+  const char* limits[] = {keys[3]};
+  size_t lengths[] = {3};
+  size_t len = 99;
+  rocksdb_options_t* options = rocksdb_options_create();
+  rocksdb_readoptions_t* ro = rocksdb_readoptions_create();
+  rocksdb_writeoptions_t* wo = rocksdb_writeoptions_create();
+  rocksdb_flushoptions_t* fo = rocksdb_flushoptions_create();
+  rocksdb_t* db;
+  rocksdb_column_family_handle_t* cf;
+  rocksdb_table_properties_collection_t* all;
+  rocksdb_table_properties_collection_t* filtered;
+  rocksdb_table_properties_collection_t* cf_properties;
+  snprintf(path, sizeof(path), "%s-range-wrappers", dbname);
+  {
+    rocksdb_compactionoptions_fifo_t* fifo =
+        rocksdb_compactionoptions_fifo_create();
+    rocksdb_compactionoptions_universal_t* universal =
+        rocksdb_compactionoptions_universal_create();
+    rocksdb_compactionoptions_fifo_set_max_data_files_size(fifo, 123456);
+    rocksdb_compactionoptions_fifo_set_use_kv_ratio_compaction(fifo, 1);
+    rocksdb_compactionoptions_universal_set_allow_trivial_move(universal, 1);
+    CheckCondition(
+        rocksdb_compactionoptions_fifo_get_max_data_files_size(fifo) == 123456);
+    CheckCondition(
+        rocksdb_compactionoptions_fifo_get_use_kv_ratio_compaction(fifo) == 1);
+    CheckCondition(rocksdb_compactionoptions_universal_get_allow_trivial_move(
+                       universal) == 1);
+    rocksdb_options_set_compaction_options_fifo(options, fifo);
+    rocksdb_options_set_compaction_options_universal(options, universal);
+    rocksdb_compactionoptions_fifo_destroy(fifo);
+    rocksdb_compactionoptions_universal_destroy(universal);
+  }
+  rocksdb_options_set_create_if_missing(options, 1);
+  rocksdb_options_set_disable_auto_compactions(options, 1);
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  db = rocksdb_open(options, path, &err);
+  CheckNoError(err);
+  cf = rocksdb_create_column_family(db, options, "binary-ranges", &err);
+  CheckNoError(err);
+  all = rocksdb_get_properties_of_all_tables(db, &err);
+  CheckNoError(err);
+  CheckCondition(all != NULL);
+  CheckCondition(rocksdb_table_properties_collection_count(all) == 0);
+  rocksdb_table_properties_collection_destroy(all);
+  for (size_t i = 0; i < 4; ++i) {
+    rocksdb_put(db, wo, keys[i], 3, "value", 5, &err);
+    CheckNoError(err);
+    rocksdb_put_cf(db, wo, cf, keys[i], 3, "cf-value", 8, &err);
+    CheckNoError(err);
+  }
+  rocksdb_approximate_memtable_stats(db, keys[1], 3, keys[3], 3, &count, &bytes,
+                                     &err);
+  CheckNoError(err);
+  CheckCondition(count > 0 && bytes > 0);
+  rocksdb_approximate_memtable_stats_cf(db, cf, keys[1], 3, keys[3], 3, &count,
+                                        &bytes, &err);
+  CheckNoError(err);
+  CheckCondition(count > 0 && bytes > 0);
+  rocksdb_approximate_memtable_stats(db, "z", 1, "zz", 2, &count, &bytes, &err);
+  CheckNoError(err);
+  CheckCondition(count == 0 && bytes == 0);
+  rocksdb_approximate_memtable_stats(db, "z", 1, "a", 1, &count, &bytes, &err);
+  CheckCondition(err != NULL && count == 0 && bytes == 0);
+  Free(&err);
+  rocksdb_approximate_memtable_stats(NULL, "a", 1, "z", 1, &count, &bytes,
+                                     &err);
+  CheckCondition(err != NULL);
+  Free(&err);
+  rocksdb_approximate_memtable_stats(db, NULL, 1, "z", 1, &count, &bytes, &err);
+  CheckCondition(err != NULL);
+  Free(&err);
+  rocksdb_flushoptions_set_wait(fo, 1);
+  rocksdb_flush(db, fo, &err);
+  CheckNoError(err);
+  rocksdb_flush_cf(db, fo, cf, &err);
+  CheckNoError(err);
+  rocksdb_approximate_memtable_stats(db, keys[0], 3, "z", 1, &count, &bytes,
+                                     &err);
+  CheckNoError(err);
+  CheckCondition(count == 0 && bytes == 0);
+  rocksdb_put(db, wo, "z", 1, "last", 4, &err);
+  CheckNoError(err);
+  rocksdb_flush(db, fo, &err);
+  CheckNoError(err);
+  all = rocksdb_get_properties_of_all_tables(db, &err);
+  CheckNoError(err);
+  CheckCondition(rocksdb_table_properties_collection_count(all) == 2);
+  filtered = rocksdb_get_properties_of_tables_in_range(db, 1, starts, lengths,
+                                                       limits, lengths, &err);
+  CheckNoError(err);
+  CheckCondition(rocksdb_table_properties_collection_count(filtered) == 1);
+  CheckCondition(
+      rocksdb_tableproperties_num_entries(
+          rocksdb_table_properties_collection_value_at(filtered, 0)) == 4);
+  CheckCondition(
+      rocksdb_table_properties_collection_key_at(filtered, 0, &len) != NULL &&
+      len > 0);
+  CheckCondition(rocksdb_table_properties_collection_value_at(filtered, 1) ==
+                 NULL);
+  CheckCondition(
+      rocksdb_table_properties_collection_key_at(filtered, 1, &len) == NULL &&
+      len == 0);
+  rocksdb_table_properties_collection_destroy(filtered);
+  filtered = rocksdb_get_properties_of_tables_in_range(db, 0, NULL, NULL, NULL,
+                                                       NULL, &err);
+  CheckNoError(err);
+  CheckCondition(filtered != NULL &&
+                 rocksdb_table_properties_collection_count(filtered) == 0);
+  rocksdb_table_properties_collection_destroy(filtered);
+  filtered = rocksdb_get_properties_of_tables_in_range(db, -1, NULL, NULL, NULL,
+                                                       NULL, &err);
+  CheckCondition(filtered == NULL && err != NULL);
+  Free(&err);
+  filtered = rocksdb_get_properties_of_tables_in_range(db, 1, NULL, NULL, NULL,
+                                                       NULL, &err);
+  CheckCondition(filtered == NULL && err != NULL);
+  Free(&err);
+  filtered = rocksdb_get_properties_of_tables_in_range(db, 1, limits, lengths,
+                                                       starts, lengths, &err);
+  CheckCondition(filtered == NULL && err != NULL);
+  Free(&err);
+  filtered = rocksdb_get_properties_of_tables_in_range_cf(
+      db, cf, 1, starts, lengths, limits, lengths, &err);
+  CheckNoError(err);
+  CheckCondition(rocksdb_table_properties_collection_count(filtered) == 1);
+  rocksdb_table_properties_collection_destroy(filtered);
+  cf_properties = rocksdb_get_properties_of_all_tables_cf(db, cf, &err);
+  CheckNoError(err);
+  CheckCondition(rocksdb_table_properties_collection_count(cf_properties) == 1);
+  CheckCondition(
+      rocksdb_tableproperties_num_entries(
+          rocksdb_table_properties_collection_value_at(cf_properties, 0)) == 4);
+  rocksdb_clip_column_family(db, cf, keys[3], 3, keys[1], 3, &err);
+  CheckCondition(err != NULL);
+  Free(&err);
+  rocksdb_clip_column_family(db, cf, keys[1], 3, keys[3], 3, &err);
+  CheckNoError(err);
+  for (size_t i = 0; i < 4; ++i) {
+    char* value = rocksdb_get_cf(db, ro, cf, keys[i], 3, &len, &err);
+    CheckNoError(err);
+    if (i == 1 || i == 2) {
+      CheckCondition(value != NULL && len == 8 &&
+                     memcmp(value, "cf-value", 8) == 0);
+    } else {
+      CheckCondition(value == NULL);
+    }
+    rocksdb_free(value);
+    value = rocksdb_get(db, ro, keys[i], 3, &len, &err);
+    CheckNoError(err);
+    CheckCondition(value != NULL && len == 5);
+    rocksdb_free(value);
+  }
+  rocksdb_column_family_handle_destroy(cf);
+  rocksdb_close(db);
+  /* Snapshots own shared immutable properties independently of DB/CF lifetime.
+   */
+  CheckCondition(
+      rocksdb_tableproperties_num_entries(
+          rocksdb_table_properties_collection_value_at(cf_properties, 0)) == 4);
+  CheckCondition(rocksdb_table_properties_collection_key_at(all, 0, &len) !=
+                     NULL &&
+                 len > 0);
+  rocksdb_table_properties_collection_destroy(cf_properties);
+  rocksdb_table_properties_collection_destroy(all);
+  rocksdb_table_properties_collection_destroy(NULL);
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  rocksdb_flushoptions_destroy(fo);
+  rocksdb_writeoptions_destroy(wo);
+  rocksdb_readoptions_destroy(ro);
+  rocksdb_options_destroy(options);
+}
+
+/* Behavioral coverage for the additive Java-compatible common API bridge.
+ * Insert above main() in db/c_test.c and call TestCommonExpansion() after
+ * rocksdb_create_dir_if_missing(env, GetTempDir(), &err) succeeds in main(). */
+typedef struct CommonTrackedSnapshot {
+  size_t count;
+  uint64_t bytes;
+  char* copied_path;
+} CommonTrackedSnapshot;
+
+static void CommonTrackFile(void* opaque, const char* path, size_t length,
+                            uint64_t bytes) {
+  CommonTrackedSnapshot* state = (CommonTrackedSnapshot*)opaque;
+  char* copy = (char*)malloc(length + 1);
+  CheckCondition(copy != NULL);
+  memcpy(copy, path, length);
+  copy[length] = '\0';
+  free(state->copied_path);
+  state->copied_path = copy;
+  state->count++;
+  state->bytes += bytes;
+}
+
+typedef struct CommonBatchVisitor {
+  int calls;
+  int fail_tag;
+  int stop_after;
+  unsigned int seen;
+  uint32_t last_cf;
+  unsigned char last_flag;
+  char key[16];
+  size_t key_size;
+  char value[16];
+  size_t value_size;
+} CommonBatchVisitor;
+
+static int CommonVisitRecord(void* opaque, unsigned char tag, uint32_t cf,
+                             const char* key, size_t key_size,
+                             const char* value, size_t value_size,
+                             unsigned char flag) {
+  CommonBatchVisitor* state = (CommonBatchVisitor*)opaque;
+  CheckCondition(tag <= 12);
+  CheckCondition(key_size <= sizeof(state->key));
+  CheckCondition(value_size <= sizeof(state->value));
+  state->calls++;
+  state->seen |= 1u << tag;
+  state->last_cf = cf;
+  state->last_flag = flag;
+  state->key_size = key_size;
+  state->value_size = value_size;
+  if (key_size > 0) memcpy(state->key, key, key_size);
+  if (value_size > 0) memcpy(state->value, value, value_size);
+  return tag != state->fail_tag;
+}
+
+static unsigned char CommonVisitContinue(void* opaque) {
+  CommonBatchVisitor* state = (CommonBatchVisitor*)opaque;
+  return state->stop_after == 0 || state->calls < state->stop_after;
+}
+
+static void CommonResetVisitor(CommonBatchVisitor* state) {
+  memset(state, 0, sizeof(*state));
+  state->fail_tag = -1;
+}
+
+static void TestCommonBatchVisitor(void) {
+  char* err = NULL;
+  rocksdb_writebatch_t* batch = rocksdb_writebatch_create();
+  CommonBatchVisitor visitor;
+  unsigned char marker;
+  const char binary_key[] = {'k', '\0', 'x'};
+  const char binary_value[] = {'v', '\0', 'y'};
+  StartPhase("common_expansion_full_batch_visitor");
+  rocksdb_writebatch_put(batch, binary_key, sizeof(binary_key), binary_value,
+                         sizeof(binary_value), &err);
+  CheckNoError(err);
+  rocksdb_writebatch_delete(batch, "d", 1, &err);
+  CheckNoError(err);
+  rocksdb_writebatch_singledelete(batch, "s", 1, &err);
+  CheckNoError(err);
+  rocksdb_writebatch_delete_range(batch, "a", 1, "z", 1, &err);
+  CheckNoError(err);
+  rocksdb_writebatch_merge(batch, "m", 1, "v", 1, &err);
+  CheckNoError(err);
+  rocksdb_writebatch_put_log_data(batch, "log", 3, &err);
+  CheckNoError(err);
+  CommonResetVisitor(&visitor);
+  rocksdb_writebatch_iterate_full(batch, &visitor, CommonVisitRecord,
+                                  CommonVisitContinue, &err);
+  CheckNoError(err);
+  CheckCondition(visitor.calls == 6);
+  CheckCondition(visitor.seen == 0x3fu);
+  CheckCondition(visitor.key_size == 3 && memcmp(visitor.key, "log", 3) == 0);
+
+  CommonResetVisitor(&visitor);
+  visitor.stop_after = 1;
+  rocksdb_writebatch_iterate_full(batch, &visitor, CommonVisitRecord,
+                                  CommonVisitContinue, &err);
+  CheckNoError(err);
+  CheckCondition(visitor.calls == 1);
+  CheckCondition(visitor.key_size == sizeof(binary_key));
+  CheckCondition(memcmp(visitor.key, binary_key, sizeof(binary_key)) == 0);
+  CheckCondition(visitor.value_size == sizeof(binary_value));
+  CheckCondition(memcmp(visitor.value, binary_value, sizeof(binary_value)) ==
+                 0);
+
+  CommonResetVisitor(&visitor);
+  visitor.fail_tag =
+      5; /* LogData's void callback must propagate abort safely. */
+  rocksdb_writebatch_iterate_full(batch, &visitor, CommonVisitRecord,
+                                  CommonVisitContinue, &err);
+  CheckCondition(err != NULL);
+  rocksdb_free(err);
+  err = NULL;
+  CheckCondition(visitor.calls == 6);
+  rocksdb_writebatch_iterate_full(batch, NULL, NULL, NULL, &err);
+  CheckCondition(err != NULL);
+  rocksdb_free(err);
+  err = NULL;
+  rocksdb_writebatch_destroy(batch);
+
+  /* A CF blob index cannot be built through the legacy public C API. Encode
+   * the stable WriteBatch format: 12-byte header, CF-blob tag 0x10, cf=7,
+   * then length-prefixed binary key/value. The count is one data record. */
+  {
+    const char encoded[] = {0, 0,    0, 0, 0,   0, 0,   0, 1,   0, 0,
+                            0, 0x10, 7, 3, 'k', 0, 'x', 3, 'v', 0, 'y'};
+    batch = rocksdb_writebatch_create_from(encoded, sizeof(encoded));
+    CommonResetVisitor(&visitor);
+    rocksdb_writebatch_iterate_full(batch, &visitor, CommonVisitRecord,
+                                    CommonVisitContinue, &err);
+    CheckNoError(err);
+    CheckCondition(visitor.calls == 1 && visitor.seen == (1u << 6));
+    CheckCondition(visitor.last_cf == 7 && visitor.key_size == 3);
+    CheckCondition(memcmp(visitor.key, binary_key, 3) == 0);
+    CheckCondition(memcmp(visitor.value, binary_value, 3) == 0);
+    rocksdb_writebatch_destroy(batch);
+  }
+
+  /* Each transaction marker must also propagate a failed callback without
+   * violating WriteBatch::Iterate's internal Status::OK assertions. */
+  for (marker = 0; marker < 6; marker++) {
+    static const unsigned char raw_tags[] = {0x09, 0x0a, 0x0d,
+                                             0x0c, 0x0b, 0x15};
+    static const unsigned char callback_tags[] = {7, 8, 9, 10, 11, 12};
+    char encoded[32] = {0};
+    size_t length = 12;
+    encoded[length++] = (char)raw_tags[marker];
+    if (marker == 5) {
+      encoded[length++] = 2;
+      encoded[length++] = 't';
+      encoded[length++] = 's';
+    }
+    if (marker != 0 && marker != 2) {
+      encoded[length++] = 3;
+      encoded[length++] = 'x';
+      encoded[length++] = 0;
+      encoded[length++] = 'd';
+    }
+    batch = rocksdb_writebatch_create_from(encoded, length);
+    CommonResetVisitor(&visitor);
+    rocksdb_writebatch_iterate_full(batch, &visitor, CommonVisitRecord,
+                                    CommonVisitContinue, &err);
+    CheckNoError(err);
+    CheckCondition(visitor.calls == 1);
+    CheckCondition(visitor.seen == (1u << callback_tags[marker]));
+    if (marker == 2) CheckCondition(visitor.last_flag == 1);
+    if (marker == 5) {
+      CheckCondition(visitor.value_size == 2);
+      CheckCondition(memcmp(visitor.value, "ts", 2) == 0);
+    }
+    CommonResetVisitor(&visitor);
+    visitor.fail_tag = callback_tags[marker];
+    rocksdb_writebatch_iterate_full(batch, &visitor, CommonVisitRecord,
+                                    CommonVisitContinue, &err);
+    CheckCondition(err != NULL && visitor.calls == 1);
+    rocksdb_free(err);
+    err = NULL;
+    rocksdb_writebatch_destroy(batch);
+  }
+}
+
+static void TestCommonMemtables(void) {
+  int mode;
+  StartPhase("common_expansion_memtable_factories");
+  for (mode = 0; mode < 4; mode++) {
+    char path[260];
+    char* err = NULL;
+    rocksdb_options_t* options = rocksdb_options_create();
+    rocksdb_readoptions_t* ro = rocksdb_readoptions_create();
+    rocksdb_writeoptions_t* wo = rocksdb_writeoptions_create();
+    rocksdb_t* db;
+    snprintf(path, sizeof(path), "%s-common-memtable-%d", dbname, mode);
+    rocksdb_options_set_create_if_missing(options, 1);
+    rocksdb_options_set_allow_concurrent_memtable_write(options, 0);
+    if (mode == 0) rocksdb_options_set_skip_list_rep(options, 8);
+    if (mode == 1) rocksdb_options_set_vector_rep(options, 100);
+    if (mode >= 2) {
+      rocksdb_options_set_prefix_extractor(
+          options, rocksdb_slicetransform_create_fixed_prefix(1));
+    }
+    if (mode == 2) {
+      rocksdb_options_set_hash_link_list_rep_full(options, 100, 0, 100, 0, 256);
+    }
+    if (mode == 3) rocksdb_options_set_hash_skip_list_rep(options, 100, 4, 4);
+    rocksdb_destroy_db(options, path, &err);
+    CheckNoError(err);
+    db = rocksdb_open(options, path, &err);
+    CheckNoError(err);
+    rocksdb_put(db, wo, "ak", 2, "value", 5, &err);
+    CheckNoError(err);
+    CheckGet(db, ro, "ak", "value");
+    rocksdb_close(db);
+    rocksdb_destroy_db(options, path, &err);
+    CheckNoError(err);
+    rocksdb_writeoptions_destroy(wo);
+    rocksdb_readoptions_destroy(ro);
+    rocksdb_options_destroy(options);
+  }
+}
+
+static void TestCommonExpansion(void) {
+  StartPhase("common_expansion_native_integer_widths");
+  {
+    rocksdb_mutable_cf_options_t* options = rocksdb_mutable_cf_options_create();
+    const struct {
+      void (*set)(rocksdb_mutable_cf_options_t*, size_t);
+      size_t (*get)(const rocksdb_mutable_cf_options_t*);
+    } sized[] = {
+        {rocksdb_mutable_cf_options_set_arena_block_size,
+         rocksdb_mutable_cf_options_get_arena_block_size},
+        {rocksdb_mutable_cf_options_set_memtable_huge_page_size,
+         rocksdb_mutable_cf_options_get_memtable_huge_page_size},
+        {rocksdb_mutable_cf_options_set_max_successive_merges,
+         rocksdb_mutable_cf_options_get_max_successive_merges},
+        {rocksdb_mutable_cf_options_set_inplace_update_num_locks,
+         rocksdb_mutable_cf_options_get_inplace_update_num_locks},
+    };
+    size_t index;
+    for (index = 0; index < sizeof(sized) / sizeof(sized[0]); ++index) {
+      sized[index].set(options, SIZE_MAX);
+      CheckCondition(sized[index].get(options) == SIZE_MAX);
+      sized[index].set(options, 0);
+      CheckCondition(sized[index].get(options) == 0);
+    }
+    void (*set_unsigned)(rocksdb_mutable_cf_options_t*, uint32_t) =
+        rocksdb_mutable_cf_options_set_min_tombstones_for_range_conversion;
+    uint32_t (*get_unsigned)(const rocksdb_mutable_cf_options_t*) =
+        rocksdb_mutable_cf_options_get_min_tombstones_for_range_conversion;
+    set_unsigned(options, UINT32_MAX);
+    CheckCondition(get_unsigned(options) == UINT32_MAX);
+    set_unsigned(options, 0);
+    CheckCondition(get_unsigned(options) == 0);
+    rocksdb_mutable_cf_options_destroy(options);
+  }
+
+  char path[260];
+  char* err = NULL;
+  char* before_db;
+  char* before_cf;
+  char* after_db;
+  char* after_cf;
+  char* copied_checksum;
+  size_t checksum_len = 0;
+  rocksdb_options_t* options = rocksdb_options_create();
+  rocksdb_readoptions_t* ro = rocksdb_readoptions_create();
+  rocksdb_writeoptions_t* wo = rocksdb_writeoptions_create();
+  rocksdb_flushoptions_t* fo = rocksdb_flushoptions_create();
+  rocksdb_env_t* env = rocksdb_create_default_env();
+  rocksdb_sst_file_manager_t* manager = rocksdb_sst_file_manager_create(env);
+  rocksdb_ratelimiter_t* limiter =
+      rocksdb_ratelimiter_create_with_mode(100000000, 100000, 10, 2, 0);
+  rocksdb_concurrent_task_limiter_t* tasks =
+      rocksdb_concurrent_task_limiter_create("common-c-tests", 0);
+  rocksdb_hyper_clock_cache_options_t* cache_options =
+      rocksdb_hyper_clock_cache_options_create(8 * 1024 * 1024, 0);
+  rocksdb_cache_t* cache;
+  rocksdb_block_based_table_options_t* table_options;
+  rocksdb_sst_partitioner_factory_t* partitioner;
+  rocksdb_t* db;
+  CommonTrackedSnapshot tracked = {0, 0, NULL};
+  int i;
+  StartPhase("common_expansion_compression_owned_copies");
+  snprintf(path, sizeof(path), "%s-common-expansion", dbname);
+  {
+    rocksdb_options_t* holder = rocksdb_options_create();
+    rocksdb_compression_options_t* source =
+        rocksdb_compression_options_create();
+    rocksdb_compression_options_t* normal;
+    rocksdb_compression_options_t* bottom;
+    rocksdb_compression_options_set_level(source, 3);
+    rocksdb_compression_options_set_enabled(source, 1);
+    rocksdb_compression_options_set_max_dict_bytes(source, 4096);
+    rocksdb_compression_options_set_zstd_max_train_bytes(source, 2048);
+    rocksdb_options_set_compression_options_handle(holder, source);
+    rocksdb_options_set_bottommost_compression_options_handle(holder, source);
+    rocksdb_compression_options_set_level(source, 8);
+    rocksdb_compression_options_destroy(source);
+    normal = rocksdb_options_get_compression_options_handle(holder);
+    bottom = rocksdb_options_get_bottommost_compression_options_handle(holder);
+    CheckCondition(rocksdb_compression_options_get_level(normal) == 3);
+    CheckCondition(rocksdb_compression_options_get_enabled(normal) == 1);
+    CheckCondition(
+        rocksdb_compression_options_get_zstd_max_train_bytes(normal) == 2048);
+    CheckCondition(rocksdb_compression_options_get_max_dict_bytes(bottom) ==
+                   4096);
+    rocksdb_compression_options_set_level(normal, 6);
+    rocksdb_options_destroy(holder);
+    CheckCondition(rocksdb_compression_options_get_level(normal) == 6);
+    CheckCondition(rocksdb_compression_options_get_level(bottom) == 3);
+    rocksdb_compression_options_destroy(normal);
+    rocksdb_compression_options_destroy(bottom);
+  }
+
+  StartPhase("common_expansion_resources_and_live_readback");
+  CheckCondition(rocksdb_ratelimiter_get_single_burst_bytes(limiter) ==
+                 10000000);
+  CheckCondition(rocksdb_ratelimiter_get_total_bytes_through(limiter) == 0);
+  CheckCondition(rocksdb_ratelimiter_get_total_requests(limiter) == 0);
+  CheckCondition(strcmp(rocksdb_concurrent_task_limiter_name(tasks),
+                        "common-c-tests") == 0);
+  CheckCondition(rocksdb_concurrent_task_limiter_outstanding_task(tasks) == 0);
+  rocksdb_options_set_compaction_thread_limiter(options, tasks);
+  rocksdb_concurrent_task_limiter_set_max_outstanding_task(tasks, 1);
+  rocksdb_concurrent_task_limiter_reset_max_outstanding_task(tasks);
+  /* Options retains a shared owner after this wrapper is released. */
+  rocksdb_concurrent_task_limiter_destroy(tasks);
+  rocksdb_hyper_clock_cache_options_set_num_shard_bits(cache_options, 0);
+  rocksdb_hyper_clock_cache_options_set_strict_capacity_limit(cache_options, 1);
+  CheckCondition(rocksdb_hyper_clock_cache_options_get_strict_capacity_limit(
+                     cache_options) == 1);
+  rocksdb_hyper_clock_cache_options_set_strict_capacity_limit(cache_options, 0);
+  cache = rocksdb_cache_create_hyper_clock_opts(cache_options);
+  CheckCondition(cache != NULL);
+  rocksdb_hyper_clock_cache_options_destroy(cache_options);
+  table_options = rocksdb_block_based_options_create();
+  rocksdb_block_based_options_set_block_cache(table_options, cache);
+  rocksdb_options_set_block_based_table_factory(options, table_options);
+  rocksdb_block_based_options_destroy(table_options);
+  partitioner = rocksdb_sst_partitioner_fixed_prefix_factory_create(2);
+  rocksdb_options_set_sst_partitioner_factory(options, partitioner);
+  rocksdb_sst_partitioner_factory_destroy(partitioner);
+  rocksdb_options_set_sst_file_manager(options, manager);
+  rocksdb_options_set_ratelimiter(options, limiter);
+  rocksdb_options_set_create_if_missing(options, 1);
+  rocksdb_options_set_disable_auto_compactions(options, 1);
+  rocksdb_options_set_compression(options, 0);
+  rocksdb_options_set_max_open_files(options, 123);
+  rocksdb_options_set_write_buffer_size(options, 4194304);
+  rocksdb_flushoptions_set_wait(fo, 1);
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  db = rocksdb_open(options, path, &err);
+  CheckNoError(err);
+  before_db = rocksdb_get_mutable_db_options_string(db, &err);
+  CheckNoError(err);
+  before_cf = rocksdb_get_mutable_cf_options_string(db, NULL, &err);
+  CheckNoError(err);
+  CheckCondition(strstr(before_db, "max_open_files=123") != NULL);
+  CheckCondition(strstr(before_cf, "write_buffer_size=4194304") != NULL);
+  {
+    const char* db_keys[] = {"max_open_files"};
+    const char* db_values[] = {"87"};
+    const char* cf_keys[] = {"write_buffer_size"};
+    const char* cf_values[] = {"2097152"};
+    rocksdb_set_db_options(db, 1, db_keys, db_values, &err);
+    CheckNoError(err);
+    rocksdb_set_options(db, 1, cf_keys, cf_values, &err);
+    CheckNoError(err);
+  }
+  after_db = rocksdb_get_mutable_db_options_string(db, &err);
+  CheckNoError(err);
+  after_cf = rocksdb_get_mutable_cf_options_string(db, NULL, &err);
+  CheckNoError(err);
+  CheckCondition(strstr(after_db, "max_open_files=87") != NULL);
+  CheckCondition(strstr(after_cf, "write_buffer_size=2097152") != NULL);
+  CheckCondition(strstr(before_db, "max_open_files=123") != NULL);
+  CheckCondition(strstr(before_cf, "write_buffer_size=4194304") != NULL);
+  rocksdb_free(before_db);
+  rocksdb_free(before_cf);
+  rocksdb_free(after_db);
+  rocksdb_free(after_cf);
+  for (i = 0; i < 300; i++) {
+    char key[16];
+    char value[1024];
+    size_t key_size;
+    memset(value, (unsigned char)i, sizeof(value));
+    key_size = (size_t)snprintf(key, sizeof(key), "key%06d", i);
+    rocksdb_put(db, wo, key, key_size, value, sizeof(value), &err);
+    CheckNoError(err);
+  }
+  rocksdb_flush(db, fo, &err);
+  CheckNoError(err);
+  CheckCondition(rocksdb_ratelimiter_get_total_bytes_through(limiter) > 0);
+  CheckCondition(rocksdb_ratelimiter_get_total_requests(limiter) > 0);
+  rocksdb_sst_file_manager_get_tracked_files(manager, &tracked,
+                                             CommonTrackFile);
+  CheckCondition(tracked.count == 1 && tracked.bytes > 0);
+  CheckCondition(tracked.bytes ==
+                 rocksdb_sst_file_manager_get_total_size(manager));
+  {
+    const rocksdb_livefiles_t* live = rocksdb_livefiles(db);
+    rocksdb_column_family_metadata_t* cf =
+        rocksdb_get_column_family_metadata(db);
+    rocksdb_level_metadata_t* level =
+        rocksdb_column_family_metadata_get_level_metadata(cf, 0);
+    rocksdb_sst_file_metadata_t* file =
+        rocksdb_level_metadata_get_sst_file_metadata(level, 0);
+    const char* checksum;
+    const char* live_checksum;
+    size_t live_checksum_len;
+    CheckCondition(rocksdb_livefiles_count(live) == 1);
+    CheckCondition(rocksdb_sst_file_metadata_get_smallest_seqno(file) ==
+                   rocksdb_livefiles_smallest_seqno(live, 0));
+    CheckCondition(rocksdb_sst_file_metadata_get_largest_seqno(file) ==
+                   rocksdb_livefiles_largest_seqno(live, 0));
+    CheckCondition(rocksdb_sst_file_metadata_get_num_entries(file) ==
+                   rocksdb_livefiles_entries(live, 0));
+    CheckCondition(rocksdb_sst_file_metadata_get_num_entries(file) >= 300);
+    CheckCondition(rocksdb_sst_file_metadata_get_num_deletions(file) == 0);
+    CheckCondition(rocksdb_sst_file_metadata_get_num_reads_sampled(file) ==
+                   rocksdb_livefiles_num_reads_sampled(live, 0));
+    CheckCondition(rocksdb_sst_file_metadata_get_being_compacted(file) == 0);
+    CheckCondition(rocksdb_livefiles_being_compacted(live, 0) == 0);
+    checksum = rocksdb_sst_file_metadata_get_file_checksum(file, &checksum_len);
+    live_checksum =
+        rocksdb_livefiles_file_checksum(live, 0, &live_checksum_len);
+    CheckCondition(checksum_len == live_checksum_len);
+    CheckCondition(checksum_len == 0 ||
+                   memcmp(checksum, live_checksum, checksum_len) == 0);
+    copied_checksum = (char*)malloc(checksum_len + 1);
+    CheckCondition(copied_checksum != NULL);
+    memcpy(copied_checksum, checksum, checksum_len);
+    copied_checksum[checksum_len] = '\0';
+    rocksdb_sst_file_metadata_destroy(file);
+    rocksdb_level_metadata_destroy(level);
+    rocksdb_column_family_metadata_destroy(cf);
+    rocksdb_livefiles_destroy(live);
+  }
+  {
+    rocksdb_table_properties_collection_t* props =
+        rocksdb_get_properties_of_all_tables(db, &err);
+    const rocksdb_tableproperties_t* table;
+    unsigned char readable;
+    CheckNoError(err);
+    CheckCondition(rocksdb_table_properties_collection_count(props) == 1);
+    table = rocksdb_table_properties_collection_value_at(props, 0);
+    CheckCondition(rocksdb_tableproperties_num_entries(table) >= 300);
+    CheckCondition(rocksdb_tableproperties_get_index_partitions(table) == 0);
+    CheckCondition(rocksdb_tableproperties_get_top_level_index_size(table) ==
+                   0);
+    CheckCondition(rocksdb_tableproperties_get_index_key_is_user_key(table) <=
+                   1);
+    CheckCondition(
+        rocksdb_tableproperties_get_index_value_is_delta_encoded(table) <= 1);
+    for (readable = 0; readable <= 1; readable++) {
+      size_t count = rocksdb_tableproperties_property_count(table, readable);
+      size_t index;
+      size_t length = 999;
+      for (index = 0; index < count; index++) {
+        CheckCondition(rocksdb_tableproperties_property_key(
+                           table, readable, index, &length) != NULL);
+        CheckCondition(length > 0);
+        CheckCondition(rocksdb_tableproperties_property_value(
+                           table, readable, index, &length) != NULL);
+      }
+      CheckCondition(rocksdb_tableproperties_property_key(
+                         table, readable, count, &length) == NULL &&
+                     length == 0);
+      length = 999;
+      CheckCondition(rocksdb_tableproperties_property_value(
+                         table, readable, count, &length) == NULL &&
+                     length == 0);
+    }
+    rocksdb_table_properties_collection_destroy(props);
+  }
+  rocksdb_abort_all_compactions(db);
+  rocksdb_abort_all_compactions(db);
+  rocksdb_resume_all_compactions(db);
+  rocksdb_resume_all_compactions(db);
+  rocksdb_compact_range(db, NULL, 0, NULL, 0);
+  {
+    char* value;
+    size_t length;
+    value = rocksdb_get(db, ro, "key000000", 9, &length, &err);
+    CheckNoError(err);
+    CheckCondition(value != NULL && length == 1024);
+    rocksdb_free(value);
+    CheckCondition(rocksdb_cache_get_usage(cache) > 0);
+  }
+  rocksdb_close(db);
+  rocksdb_options_destroy(options);
+  rocksdb_sst_file_manager_destroy(manager);
+  rocksdb_env_destroy(env);
+  CheckCondition(tracked.copied_path != NULL &&
+                 strstr(tracked.copied_path, ".sst") != NULL);
+  CheckCondition(copied_checksum[checksum_len] == '\0');
+  free(tracked.copied_path);
+  free(copied_checksum);
+  rocksdb_ratelimiter_destroy(limiter);
+  rocksdb_cache_destroy(cache);
+  rocksdb_readoptions_destroy(ro);
+  rocksdb_writeoptions_destroy(wo);
+  rocksdb_flushoptions_destroy(fo);
+  options = rocksdb_options_create();
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  rocksdb_options_destroy(options);
+  TestCommonMemtables();
+  TestCommonBatchVisitor();
+}
+
+static void TestTransactionDbDispatch(void) {
+  StartPhase("transaction_db_virtual_dispatch");
+  char path[240];
+  snprintf(path, sizeof(path), "%s-dispatch", dbname);
+  char* err = NULL;
+  rocksdb_options_t* options = rocksdb_options_create();
+  rocksdb_options_set_create_if_missing(options, 1);
+  rocksdb_options_set_allow_2pc(options, 1);
+  rocksdb_readoptions_t* ro = rocksdb_readoptions_create();
+  rocksdb_writeoptions_t* wo = rocksdb_writeoptions_create();
+  rocksdb_transaction_options_t* txo = rocksdb_transaction_options_create();
+  rocksdb_transactiondb_options_t* dbo = rocksdb_transactiondb_options_create();
+  rocksdb_transactiondb_options_set_default_lock_timeout(dbo, 0);
+  CheckCondition(rocksdb_transactiondb_get_db(NULL) == NULL);
+  CheckCondition(rocksdb_optimistictransactiondb_get_db(NULL) == NULL);
+  for (int policy = 0; policy != 3; ++policy) {
+    rocksdb_destroy_db(options, path, &err);
+    CheckNoError(err);
+    rocksdb_transactiondb_options_set_write_policy(dbo, policy);
+    rocksdb_transactiondb_t* db = rocksdb_transactiondb_open(options, dbo, path, &err);
+    CheckNoError(err);
+    rocksdb_t* view = rocksdb_transactiondb_get_db(db);
+    rocksdb_column_family_handle_t* families[2] = {
+      rocksdb_get_default_column_family_handle(view),
+      rocksdb_create_column_family(view, options, "other", &err)
+    };
+    CheckNoError(err);
+    for (int family = 0; family != 2; ++family) {
+      rocksdb_column_family_handle_t* cf = families[family];
+      rocksdb_put_cf(view, wo, cf, "k", 1, "v", 1, &err);
+      CheckNoError(err);
+      rocksdb_transaction_t* tx = rocksdb_transaction_begin(db, wo, txo, NULL);
+      size_t size;
+      char* value = rocksdb_transaction_get_for_update_cf(tx, ro, cf, "k", 1, &size, 1, &err);
+      CheckNoError(err);
+      CheckEqual("v", value, size);
+      Free(&value);
+      rocksdb_singledelete_cf(view, wo, cf, "k", 1, &err);
+      CheckCondition(err != NULL && strstr(err, "Operation timed out") != NULL);
+      Free(&err);
+      rocksdb_writebatch_t* batch = rocksdb_writebatch_create();
+      rocksdb_writebatch_put_cf(batch, cf, "added", 5, "v", 1, &err);
+      CheckNoError(err);
+      // Exercise a batch record that upstream TransactionDB locks. SingleDelete
+      // dispatch is covered separately above.
+      rocksdb_writebatch_delete_cf(batch, cf, "k", 1, &err);
+      CheckNoError(err);
+      rocksdb_write(view, wo, batch, &err);
+      CheckCondition(err != NULL && strstr(err, "Operation timed out") != NULL);
+      Free(&err);
+      CheckGetCF(view, ro, cf, "k", "v");
+      CheckGetCF(view, ro, cf, "added", NULL);
+      rocksdb_transaction_rollback(tx, &err);
+      CheckNoError(err);
+      rocksdb_transaction_destroy(tx);
+      rocksdb_write(view, wo, batch, &err);
+      CheckNoError(err);
+      CheckGetCF(view, ro, cf, "k", NULL);
+      CheckGetCF(view, ro, cf, "added", "v");
+      rocksdb_writebatch_destroy(batch);
+      rocksdb_delete_range_cf(view, wo, cf, "a", 1, "z", 1, &err);
+      CheckCondition(err != NULL && strstr(err, "Not implemented") != NULL);
+      Free(&err);
+      if (policy != 0) {
+        tx = rocksdb_transaction_begin(db, wo, txo, NULL);
+        rocksdb_transaction_set_name(tx, "prepared", 8, &err);
+        CheckNoError(err);
+        rocksdb_transaction_put_cf(tx, cf, "hidden", 6, "pending", 7, &err);
+        CheckNoError(err);
+        rocksdb_transaction_prepare(tx, &err);
+        CheckNoError(err);
+        CheckGetCF(view, ro, cf, "hidden", NULL);
+        CheckPinGetCF(view, ro, cf, "hidden", NULL);
+        rocksdb_iterator_t* iter = rocksdb_create_iterator_cf(view, ro, cf);
+        rocksdb_iter_seek(iter, "hidden", 6);
+        CheckCondition(!rocksdb_iter_valid(iter));
+        rocksdb_iter_get_error(iter, &err);
+        CheckNoError(err);
+        rocksdb_iter_destroy(iter);
+        rocksdb_transaction_commit(tx, &err);
+        CheckNoError(err);
+        rocksdb_transaction_destroy(tx);
+        CheckGetCF(view, ro, cf, "hidden", "pending");
+      }
+    }
+    if (policy == 0) {
+      rocksdb_column_family_handle_t* cf = families[1];
+      rocksdb_put_cf(view, wo, cf, "snapshot", 8, "old", 3, &err);
+      CheckNoError(err);
+      rocksdb_transaction_options_set_set_snapshot(txo, 1);
+      rocksdb_transaction_t* tx = rocksdb_transaction_begin(db, wo, txo, NULL);
+      rocksdb_transaction_options_set_set_snapshot(txo, 0);
+      rocksdb_put_cf(view, wo, cf, "snapshot", 8, "new", 3, &err);
+      CheckNoError(err);
+      rocksdb_pinnableslice_t* pinned = rocksdb_transaction_get_pinned_for_update_cf(
+          tx, ro, cf, "snapshot", 8, 1, &err);
+      CheckCondition(pinned == NULL && err != NULL &&
+                     strstr(err, "Resource busy") != NULL);
+      Free(&err);
+      pinned = rocksdb_transaction_get_pinned_for_update_cf_with_validation(
+          tx, ro, cf, "snapshot", 8, 1, false, &err);
+      CheckNoError(err);
+      CheckCondition(pinned != NULL);
+      size_t pinned_size;
+      const char* pinned_value = rocksdb_pinnableslice_value(pinned, &pinned_size);
+      CheckEqual("new", pinned_value, pinned_size);
+      rocksdb_pinnableslice_destroy(pinned);
+      rocksdb_transaction_destroy(tx);
+    }
+    rocksdb_column_family_handle_destroy(families[1]);
+    rocksdb_column_family_handle_destroy(families[0]);
+    rocksdb_close(view);
+    /* Closing the view must not close its owner. */
+    rocksdb_transactiondb_put(db, wo, "alive", 5, "yes", 3, &err);
+    CheckNoError(err);
+    rocksdb_transactiondb_close(db);
+  }
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  rocksdb_optimistictransactiondb_t* optimistic = rocksdb_optimistictransactiondb_open(options, path, &err);
+  CheckNoError(err);
+  rocksdb_t* view = rocksdb_optimistictransactiondb_get_db(optimistic);
+  rocksdb_column_family_handle_t* cf = rocksdb_get_default_column_family_handle(view);
+  rocksdb_put(view, wo, "key", 3, "value", 5, &err);
+  CheckNoError(err);
+  rocksdb_delete_range_cf(view, wo, cf, "a", 1, "z", 1, &err);
+  CheckCondition(err != NULL && strstr(err, "Not implemented") != NULL);
+  Free(&err);
+  rocksdb_writebatch_t* batch = rocksdb_writebatch_create();
+  rocksdb_writebatch_delete_range(batch, "a", 1, "z", 1, &err);
+  CheckNoError(err);
+  rocksdb_write(view, wo, batch, &err);
+  CheckCondition(err != NULL && strstr(err, "Not implemented") != NULL);
+  Free(&err);
+  CheckGet(view, ro, "key", "value");
+  rocksdb_t* base = rocksdb_optimistictransactiondb_get_base_db(optimistic);
+  rocksdb_delete_range_cf(base, wo, cf, "a", 1, "z", 1, &err);
+  CheckNoError(err);
+  CheckGet(base, ro, "key", NULL);
+  rocksdb_close(base);
+  rocksdb_writebatch_destroy(batch);
+  rocksdb_column_family_handle_destroy(cf);
+  rocksdb_close(view);
+  rocksdb_optimistictransactiondb_close(optimistic);
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  rocksdb_transactiondb_options_destroy(dbo);
+  rocksdb_transaction_options_destroy(txo);
+  rocksdb_writeoptions_destroy(wo);
+  rocksdb_readoptions_destroy(ro);
+  rocksdb_options_destroy(options);
+}
+
+static void TestAdditionalNativeViews(void) {
+  StartPhase("additional_native_views");
+  char path[240];
+  snprintf(path, sizeof(path), "%s-additional-views", dbname);
+  char* err = NULL;
+  rocksdb_options_t* options = rocksdb_options_create();
+  rocksdb_options_set_create_if_missing(options, 1);
+  rocksdb_readoptions_t* ro = rocksdb_readoptions_create();
+  rocksdb_writeoptions_t* wo = rocksdb_writeoptions_create();
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  rocksdb_ttl_t* ttl = rocksdb_ttl_open(options, path, 0, 0, &err);
+  CheckNoError(err);
+  rocksdb_t* view = rocksdb_ttl_get_db(ttl);
+  CheckCondition(view != NULL);
+  rocksdb_put(view, wo, "key", 3, "value", 5, &err);
+  CheckNoError(err);
+  CheckGet(view, ro, "key", "value");
+  rocksdb_column_family_handle_t* cf = rocksdb_get_default_column_family_handle(view);
+  rocksdb_column_family_handle_t* iterator_families[2] = {cf, cf};
+  rocksdb_iterator_t* iterators[2] = {NULL, NULL};
+  rocksdb_create_iterators(view, ro, iterator_families, iterators, 2, &err);
+  CheckNoError(err);
+  uint64_t snapshots = 0;
+  CheckCondition(rocksdb_property_int(view, "rocksdb.num-snapshots", &snapshots) == 0);
+  CheckCondition(snapshots == 1);
+  rocksdb_writebatch_wi_t* indexed = rocksdb_writebatch_wi_create(0, 1);
+  rocksdb_iterator_t* iterator = rocksdb_writebatch_wi_create_iterator_with_base(indexed, iterators[0]);
+  rocksdb_iter_destroy(iterators[1]);
+  CheckCondition(rocksdb_property_int(view, "rocksdb.num-snapshots", &snapshots) == 0);
+  CheckCondition(snapshots == 1);
+  rocksdb_iter_seek_to_first(iterator);
+  CheckIter(iterator, "key", "value");
+  rocksdb_iter_destroy(iterator);
+  rocksdb_writebatch_wi_destroy(indexed);
+  CheckCondition(rocksdb_property_int(view, "rocksdb.num-snapshots", &snapshots) == 0);
+  CheckCondition(snapshots == 0);
+  rocksdb_put(view, wo, "next", 4, "other", 5, &err);
+  CheckNoError(err);
+  /* Both single-iterator factories must also compose with indexed batches. */
+  for (int factory = 0; factory != 2; ++factory) {
+    rocksdb_iterator_t* base = factory == 0
+        ? rocksdb_create_iterator(view, ro)
+        : rocksdb_create_iterator_cf(view, ro, cf);
+    indexed = rocksdb_writebatch_wi_create(0, 1);
+    rocksdb_writebatch_wi_put(indexed, "z", 1, "indexed", 7, &err);
+    CheckNoError(err);
+    iterator = rocksdb_writebatch_wi_create_iterator_with_base(indexed, base);
+    rocksdb_iter_seek_to_first(iterator);
+    CheckIter(iterator, "key", "value");
+    rocksdb_iter_next(iterator);
+    CheckIter(iterator, "next", "other");
+    rocksdb_iter_next(iterator);
+    CheckIter(iterator, "z", "indexed");
+    rocksdb_iter_prev(iterator);
+    CheckIter(iterator, "next", "other");
+    rocksdb_iter_prev(iterator);
+    CheckIter(iterator, "key", "value");
+    rocksdb_iter_destroy(iterator);
+    rocksdb_writebatch_wi_destroy(indexed);
+  }
+  rocksdb_put(view, wo, "empty", 5, "", 0, &err);
+  CheckNoError(err);
+  const char* keys[2] = {"empty", "absent"};
+  size_t key_sizes[2] = {5, 6}, value_sizes[2];
+  char* values[2]; char* errors[2] = {NULL, NULL};
+  rocksdb_multi_get(view, ro, 2, keys, key_sizes, values, value_sizes, errors);
+  CheckNoError(errors[0]); CheckNoError(errors[1]);
+  CheckCondition(values[0] != NULL && value_sizes[0] == 0);
+  CheckCondition(values[1] == NULL && value_sizes[1] == 0);
+  rocksdb_free(values[0]);
+  rocksdb_column_family_handle_destroy(cf);
+  rocksdb_close(view);
+  rocksdb_ttl_close(ttl);
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  rocksdb_transactiondb_options_t* dbo = rocksdb_transactiondb_options_create();
+  rocksdb_transaction_options_t* txo = rocksdb_transaction_options_create();
+  rocksdb_transactiondb_t* db = rocksdb_transactiondb_open(options, dbo, path, &err);
+  CheckNoError(err);
+  rocksdb_transaction_t* tx = rocksdb_transaction_begin(db, wo, txo, NULL);
+  rocksdb_writeoptions_t* copied_options = rocksdb_transaction_get_write_options(tx);
+  rocksdb_writeoptions_t* first_options = rocksdb_transaction_get_write_options_view(tx);
+  rocksdb_writeoptions_t* second_options = rocksdb_transaction_get_write_options_view(tx);
+  rocksdb_writeoptions_set_sync(first_options, 1);
+  CheckCondition(rocksdb_writeoptions_get_sync(second_options) == 1);
+  CheckCondition(rocksdb_writeoptions_get_sync(copied_options) == 0);
+  rocksdb_writeoptions_destroy(copied_options);
+  rocksdb_writeoptions_destroy(first_options);
+  rocksdb_writeoptions_destroy(second_options);
+  rocksdb_writebatch_t* copied_batch = rocksdb_transaction_get_commit_time_writebatch(tx);
+  rocksdb_writebatch_t* first_batch = rocksdb_transaction_get_commit_time_writebatch_view(tx);
+  rocksdb_writebatch_t* second_batch = rocksdb_transaction_get_commit_time_writebatch_view(tx);
+  rocksdb_writebatch_put(first_batch, "commit-key", 10, "value", 5, &err);
+  CheckNoError(err);
+  CheckCondition(rocksdb_writebatch_count(second_batch) == 1);
+  CheckCondition(rocksdb_writebatch_count(copied_batch) == 0);
+  rocksdb_writebatch_destroy(copied_batch);
+  rocksdb_writebatch_destroy(first_batch);
+  rocksdb_writebatch_destroy(second_batch);
+  /* Destroying the borrowed wrappers must not destroy the native transaction. */
+  rocksdb_transaction_put(tx, "still-alive", 11, "value", 5, &err);
+  CheckNoError(err);
+  rocksdb_transaction_destroy(tx);
+  rocksdb_transaction_t* holder = rocksdb_transaction_begin(db, wo, txo, NULL);
+  rocksdb_transaction_options_set_lock_timeout(txo, 0);
+  rocksdb_transaction_t* waiter = rocksdb_transaction_begin(db, wo, txo, NULL);
+  char blocked_key[320];
+  memset(blocked_key, 'x', sizeof(blocked_key));
+  blocked_key[100] = 0;
+  rocksdb_transaction_put(holder, blocked_key, sizeof(blocked_key), "v", 1, &err);
+  CheckNoError(err);
+  rocksdb_transaction_put(waiter, blocked_key, sizeof(blocked_key), "v", 1, &err);
+  CheckCondition(err != NULL && strstr(err, "Operation timed out") != NULL);
+  Free(&err);
+  uint32_t waiting_cf; size_t waiting_key_size, waiting_count;
+  char* waiting_key = NULL;
+  uint64_t* waiting_ids = rocksdb_transaction_get_waiting_txns_with_key(
+      waiter, &waiting_cf, &waiting_key, &waiting_key_size, &waiting_count);
+  CheckCondition(waiting_cf == 0 && waiting_key_size == sizeof(blocked_key));
+  CheckCondition(memcmp(waiting_key, blocked_key, sizeof(blocked_key)) == 0);
+  rocksdb_free(waiting_key);
+  rocksdb_transaction_waiting_txns_destroy(waiting_ids);
+  char legacy_key[16];
+  waiting_ids = rocksdb_transaction_get_waiting_txns(
+      waiter, &waiting_cf, legacy_key, sizeof(legacy_key), &waiting_count);
+  CheckCondition(legacy_key[0] == 'x' && legacy_key[15] == 0);
+  rocksdb_transaction_waiting_txns_destroy(waiting_ids);
+  rocksdb_transaction_destroy(waiter);
+  rocksdb_transaction_destroy(holder);
+  rocksdb_transactiondb_put(db, wo, "alive", 5, "value", 5, &err);
+  CheckNoError(err);
+  rocksdb_transactiondb_close(db);
+  rocksdb_destroy_db(options, path, &err);
+  CheckNoError(err);
+  rocksdb_transaction_options_destroy(txo);
+  rocksdb_transactiondb_options_destroy(dbo);
+  rocksdb_writeoptions_destroy(wo);
+  rocksdb_readoptions_destroy(ro);
+  rocksdb_options_destroy(options);
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -1385,6 +2613,7 @@ int main(int argc, char** argv) {
   rocksdb_transaction_options_t* txn_options;
   rocksdb_optimistictransactiondb_t* otxn_db;
   rocksdb_optimistictransaction_options_t* otxn_options;
+  rocksdb_eventlistener_t* listener;
   char* err = NULL;
   int run = -1;
 
@@ -1404,6 +2633,9 @@ int main(int argc, char** argv) {
   snprintf(dbpathname, sizeof(dbpathname),
            "%s/rocksdb_c_test-%" PRIu64 "-dbpath", GetTempDir(), GetTestId());
 
+  TestTransactionDbDispatch();
+  TestAdditionalNativeViews();
+
   StartPhase("create_objects");
   cmp = rocksdb_comparator_create(NULL, CmpDestroy, CmpCompare, CmpName);
   dbpath = rocksdb_dbpath_create(dbpathname, 1024 * 1024);
@@ -1411,6 +2643,8 @@ int main(int argc, char** argv) {
 
   rocksdb_create_dir_if_missing(env, GetTempDir(), &err);
   CheckNoError(err);
+
+  TestCommonExpansion();
 
   cache = rocksdb_cache_create_lru(100000);
 
@@ -1444,6 +2678,9 @@ int main(int argc, char** argv) {
                               rocksdb_no_compression, rocksdb_no_compression};
   rocksdb_options_set_compression_per_level(options, compression_levels, 4);
   rate_limiter = rocksdb_ratelimiter_create(1000 * 1024 * 1024, 100 * 1000, 10);
+  rocksdb_ratelimiter_set_bytes_per_second(rate_limiter, 512 * 1024);
+  CheckCondition(512 * 1024 ==
+                 rocksdb_ratelimiter_bytes_per_second(rate_limiter));
   rocksdb_options_set_ratelimiter(options, rate_limiter);
   rocksdb_ratelimiter_destroy(rate_limiter);
 
@@ -1472,6 +2709,16 @@ int main(int argc, char** argv) {
   rocksdb_options_add_compact_on_deletion_collector_factory_del_ratio(
       options, 10000, 10001, 0.0);
 
+  memset(&g_listener_ctx, 0, sizeof(g_listener_ctx));
+  listener = rocksdb_eventlistener_create(
+      &g_listener_ctx, TestEventListenerDestructor, TestOnFlushBegin,
+      TestOnFlushCompleted, TestOnCompactionBegin, TestOnCompactionCompleted,
+      TestOnSubcompactionBegin, TestOnSubcompactionCompleted,
+      TestOnExternalFileIngested, TestOnBackgroundError,
+      TestOnStallConditionsChanged, TestOnMemtableSealed);
+  CheckCondition(listener != NULL);
+  rocksdb_options_add_eventlistener(options, listener);
+
   StartPhase("destroy");
   rocksdb_destroy_db(options, dbname, &err);
   Free(&err);
@@ -1485,7 +2732,16 @@ int main(int argc, char** argv) {
   rocksdb_options_set_create_if_missing(options, 1);
   db = rocksdb_open(options, dbname, &err);
   CheckNoError(err);
+  const char* name_to_check = rocksdb_get_name(db);
+  CheckCondition(strcmp(name_to_check, dbname) == 0);
+  rocksdb_free((void*)name_to_check);
   CheckGet(db, roptions, "foo", NULL);
+
+  rocksdb_verify_checksum(db, &err);
+  CheckNoError(err);
+  CheckCondition(rocksdb_number_levels(db) == 7);
+  CheckCondition(rocksdb_max_mem_compaction_level(db) == 0);
+  CheckCondition(rocksdb_level0_stop_write_trigger(db) == 36);
 
   StartPhase("put");
   rocksdb_put(db, woptions, "foo", 3, "hello", 5, &err);
@@ -1521,8 +2777,19 @@ int main(int argc, char** argv) {
     rocksdb_delete(db, woptions, "does-not-exist", 14, &err);
     CheckNoError(err);
 
-    rocksdb_backup_engine_create_new_backup(be, db, &err);
+    rocksdb_create_backup_options_t* beo =
+        rocksdb_create_backup_options_create();
+    rocksdb_create_backup_options_set_flush_before_backup(beo, false);
+
+    uint32_t backup_id = 0;
+
+    rocksdb_backup_engine_create_new_backup_with_options_with_metadata(
+        be, db, beo, "a", &backup_id, &err);
     CheckNoError(err);
+
+    CheckCondition(backup_id > 0);
+
+    rocksdb_create_backup_options_destroy(beo);
 
     const rocksdb_backup_engine_info_t* bei =
         rocksdb_backup_engine_get_backup_info(be);
@@ -1536,7 +2803,18 @@ int main(int argc, char** argv) {
     CheckCondition(rocksdb_backup_engine_info_count(bei) == 1);
     rocksdb_backup_engine_info_destroy(bei);
 
+    size_t num_corrupted_backups = 0;
+    int* corrupted_backups =
+        rocksdb_backup_engine_get_corrupted_backups(be, &num_corrupted_backups);
+    CheckCondition(num_corrupted_backups == 0);
+    if (corrupted_backups) {
+      free(corrupted_backups);
+    }
+
     rocksdb_delete(db, woptions, "foo", 3, &err);
+    CheckNoError(err);
+
+    rocksdb_backup_engine_garbage_collect(be, &err);
     CheckNoError(err);
 
     // get the identity before the backup
@@ -1667,8 +2945,9 @@ int main(int argc, char** argv) {
       {
         int latest_backup = rocksdb_backup_engine_info_count(bei) - 1;
         size_t app_metadata_len = 0;
-        const char* app_metadata = rocksdb_backup_engine_info_app_metadata(
-            bei, latest_backup, &app_metadata_len);
+        const char* app_metadata =
+            rocksdb_backup_engine_info_app_metadata_with_length(
+                bei, latest_backup, &app_metadata_len);
         CheckEqual("meta-1", app_metadata, app_metadata_len);
       }
       rocksdb_backup_engine_info_destroy(bei);
@@ -1849,10 +3128,33 @@ int main(int argc, char** argv) {
     rocksdb_import_column_family_options_t* import_options =
         rocksdb_import_column_family_options_create();
     rocksdb_column_family_handle_t* cf_import =
-        rocksdb_create_column_family_with_import(db_import, db_options,
-                                                 "cf_import", import_options,
-                                                 export_metadata, &err);
+        rocksdb_create_column_family_with_import(
+            db_import, db_options, "cf_import", strlen("cf_import"),
+            import_options, export_metadata, &err);
     CheckNoError(err);
+    const char imported_binary_name[] = {'i', '\0', 'm', (char)0x80};
+    const rocksdb_export_import_files_metadata_t* import_list[] = {
+        export_metadata};
+    rocksdb_column_family_handle_t* cf_import_list =
+        rocksdb_create_column_family_with_import_list(
+            db_import, db_options, imported_binary_name,
+            sizeof(imported_binary_name), import_options, import_list,
+            sizeof(import_list) / sizeof(import_list[0]), &err);
+    CheckNoError(err);
+    size_t imported_name_length;
+    char* imported_name = rocksdb_column_family_handle_get_name(
+        cf_import_list, &imported_name_length);
+    CheckCondition(imported_name_length == sizeof(imported_binary_name));
+    CheckCondition(
+        memcmp(imported_name, imported_binary_name, imported_name_length) == 0);
+    free(imported_name);
+    size_t list_value_len;
+    char* list_value = rocksdb_get_cf(db_import, roptions, cf_import_list, "k1",
+                                      2, &list_value_len, &err);
+    CheckNoError(err);
+    CheckEqual("v1", list_value, list_value_len);
+    free(list_value);
+    rocksdb_column_family_handle_destroy(cf_import_list);
     rocksdb_import_column_family_options_destroy(import_options);
     rocksdb_export_import_files_metadata_destroy(export_metadata);
     size_t val_len;
@@ -1875,6 +3177,105 @@ int main(int argc, char** argv) {
     CheckNoError(err);
     rocksdb_options_destroy(db_options);
     db_options = NULL;
+  }
+
+  StartPhase("transaction_import_column_families");
+  {
+    static char cf_export_paths[3][200];
+    static char db_import_path[200];
+    const char* source_names[] = {"txn_import_single_source",
+                                  "txn_import_list_source_a",
+                                  "txn_import_list_source_b"};
+    const char* source_keys[] = {"single_key", "list_a_key", "list_b_key"};
+    const char* source_values[] = {"single", "list_a", "list_b"};
+    rocksdb_column_family_handle_t* source_handles[3];
+    rocksdb_export_import_files_metadata_t* metadata[3];
+    rocksdb_options_t* db_options = rocksdb_options_create();
+    rocksdb_checkpoint_t* checkpoint;
+    rocksdb_transactiondb_options_t* transaction_db_options;
+    rocksdb_transaction_options_t* transaction_options;
+    rocksdb_transactiondb_t* import_txn_db;
+    rocksdb_import_column_family_options_t* import_options;
+    rocksdb_column_family_handle_t* imported_single;
+    rocksdb_column_family_handle_t* imported_list;
+    rocksdb_column_family_handle_t* imported_handles[2];
+    size_t i;
+
+    snprintf(db_import_path, sizeof(db_import_path),
+             "%s/rocksdb_c_test-%d-transaction_import", GetTempDir(),
+             ((int)geteuid()));
+    for (i = 0; i < 3; ++i) {
+      snprintf(cf_export_paths[i], sizeof(cf_export_paths[i]),
+               "%s/rocksdb_c_test-%d-transaction_import-%zu", GetTempDir(),
+               ((int)geteuid()), i);
+      source_handles[i] =
+          rocksdb_create_column_family(db, db_options, source_names[i], &err);
+      CheckNoError(err);
+      rocksdb_put_cf(db, woptions, source_handles[i], source_keys[i],
+                     strlen(source_keys[i]), source_values[i],
+                     strlen(source_values[i]), &err);
+      CheckNoError(err);
+    }
+
+    checkpoint = rocksdb_checkpoint_object_create(db, &err);
+    CheckNoError(err);
+    for (i = 0; i < 3; ++i) {
+      metadata[i] = rocksdb_checkpoint_export_column_family(
+          checkpoint, source_handles[i], cf_export_paths[i], &err);
+      CheckNoError(err);
+      rocksdb_drop_column_family(db, source_handles[i], &err);
+      CheckNoError(err);
+      rocksdb_column_family_handle_destroy(source_handles[i]);
+    }
+    rocksdb_checkpoint_object_destroy(checkpoint);
+
+    rocksdb_options_set_create_if_missing(db_options, 1);
+    rocksdb_options_set_error_if_exists(db_options, 1);
+    transaction_db_options = rocksdb_transactiondb_options_create();
+    transaction_options = rocksdb_transaction_options_create();
+    import_txn_db = rocksdb_transactiondb_open(
+        db_options, transaction_db_options, db_import_path, &err);
+    CheckNoError(err);
+    import_options = rocksdb_import_column_family_options_create();
+
+    imported_single = rocksdb_transactiondb_create_column_family_with_import(
+        import_txn_db, db_options, "txn_import_single",
+        strlen("txn_import_single"), import_options, metadata[0], &err);
+    CheckNoError(err);
+    const rocksdb_export_import_files_metadata_t* list_metadata[] = {
+        metadata[1], metadata[2]};
+    imported_list = rocksdb_transactiondb_create_column_family_with_import_list(
+        import_txn_db, db_options, "txn_import_list", strlen("txn_import_list"),
+        import_options, list_metadata, 2, &err);
+    CheckNoError(err);
+    for (i = 0; i < 3; ++i) {
+      rocksdb_export_import_files_metadata_destroy(metadata[i]);
+    }
+    rocksdb_import_column_family_options_destroy(import_options);
+
+    rocksdb_transaction_t* import_txn = rocksdb_transaction_begin(
+        import_txn_db, woptions, transaction_options, NULL);
+    CheckTxnGetForUpdateCF(import_txn, roptions, imported_single, "single_key",
+                           "single");
+    CheckTxnGetForUpdateCF(import_txn, roptions, imported_list, "list_a_key",
+                           "list_a");
+    CheckTxnGetForUpdateCF(import_txn, roptions, imported_list, "list_b_key",
+                           "list_b");
+    rocksdb_transaction_destroy(import_txn);
+
+    imported_handles[0] = imported_single;
+    imported_handles[1] = imported_list;
+    rocksdb_transactiondb_drop_column_families(import_txn_db, imported_handles,
+                                               2, &err);
+    CheckNoError(err);
+    rocksdb_column_family_handle_destroy(imported_single);
+    rocksdb_column_family_handle_destroy(imported_list);
+    rocksdb_transactiondb_close(import_txn_db);
+    rocksdb_destroy_db(db_options, db_import_path, &err);
+    CheckNoError(err);
+    rocksdb_transaction_options_destroy(transaction_options);
+    rocksdb_transactiondb_options_destroy(transaction_db_options);
+    rocksdb_options_destroy(db_options);
   }
 
   StartPhase("compactall");
@@ -1958,6 +3359,41 @@ int main(int argc, char** argv) {
     rocksdb_sstfilewriter_finish(writer, &err);
     CheckNoError(err);
 
+    rocksdb_sstfilereader_t* reader = rocksdb_sstfilereader_create(options);
+    rocksdb_sstfilereader_open(reader, sstfilename, &err);
+    CheckNoError(err);
+    rocksdb_sstfilereader_verify_checksum(reader, &err);
+    CheckNoError(err);
+
+    rocksdb_iterator_t* file_iter =
+        rocksdb_sstfilereader_new_iterator(reader, roptions);
+    rocksdb_iter_seek_to_first(file_iter);
+    CheckCondition(rocksdb_iter_valid(file_iter));
+    CheckIter(file_iter, "sstk1", "v1");
+    rocksdb_iter_next(file_iter);
+    CheckCondition(rocksdb_iter_valid(file_iter));
+    CheckIter(file_iter, "sstk2", "v2");
+    rocksdb_iter_next(file_iter);
+    CheckCondition(rocksdb_iter_valid(file_iter));
+    CheckIter(file_iter, "sstk3", "v3");
+    rocksdb_iter_next(file_iter);
+    CheckCondition(!rocksdb_iter_valid(file_iter));
+    rocksdb_iter_destroy(file_iter);
+
+    rocksdb_tableproperties_t* props =
+        rocksdb_sstfilereader_get_table_properties(reader, &err);
+    CheckNoError(err);
+    CheckCondition(rocksdb_tableproperties_get_num_entries(props) == 3);
+    CheckCondition(rocksdb_tableproperties_get_num_deletions(props) == 0);
+    CheckCondition(rocksdb_tableproperties_get_num_range_deletions(props) == 0);
+    CheckCondition(rocksdb_tableproperties_get_raw_key_size(props) > 0);
+    CheckCondition(rocksdb_tableproperties_get_raw_value_size(props) > 0);
+    char* props_string = rocksdb_tableproperties_to_string(props);
+    CheckCondition(props_string != NULL);
+    free(props_string);
+    rocksdb_tableproperties_destroy(props);
+    rocksdb_sstfilereader_destroy(reader);
+
     rocksdb_ingestexternalfileoptions_t* ing_opt =
         rocksdb_ingestexternalfileoptions_create();
     const char* file_list[1] = {sstfilename};
@@ -2021,12 +3457,12 @@ int main(int argc, char** argv) {
     rocksdb_writebatch_t* wb = rocksdb_writebatch_create();
     rocksdb_writebatch_t* protected_wb =
         rocksdb_writebatch_create_with_params(0, 0, 8, 0);
-    rocksdb_writebatch_put(wb, "foo", 3, "a", 1);
+    rocksdb_writebatch_put(wb, "foo", 3, "a", 1, &err);
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put(wb, "bar", 3, "b", 1);
-    rocksdb_writebatch_put(wb, "box", 3, "c", 1);
-    rocksdb_writebatch_delete(wb, "bar", 3);
-    rocksdb_writebatch_put(protected_wb, "sum", 3, "value", 5);
+    rocksdb_writebatch_put(wb, "bar", 3, "b", 1, &err);
+    rocksdb_writebatch_put(wb, "box", 3, "c", 1, &err);
+    rocksdb_writebatch_delete(wb, "bar", 3, &err);
+    rocksdb_writebatch_put(protected_wb, "sum", 3, "value", 5, &err);
     rocksdb_writebatch_verify_checksum(protected_wb, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
@@ -2038,9 +3474,12 @@ int main(int argc, char** argv) {
     rocksdb_writebatch_iterate(wb, &pos, CheckPut, CheckDel);
     CheckCondition(pos == 3);
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put(wb, "bar", 3, "b", 1);
-    rocksdb_writebatch_put(wb, "bay", 3, "d", 1);
-    rocksdb_writebatch_delete_range(wb, "bar", 3, "bay", 3);
+    rocksdb_writebatch_put(wb, "bar", 3, "b", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put(wb, "bay", 3, "d", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_delete_range(wb, "bar", 3, "bay", 3, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGet(db, roptions, "bar", NULL);
@@ -2051,7 +3490,8 @@ int main(int argc, char** argv) {
     const char* end_list[1] = {"baz"};
     const size_t end_sizes[1] = {3};
     rocksdb_writebatch_delete_rangev(wb, 1, start_list, start_sizes, end_list,
-                                     end_sizes);
+                                     end_sizes, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGet(db, roptions, "bay", NULL);
@@ -2074,7 +3514,8 @@ int main(int argc, char** argv) {
     const char* put_vals[3] = {"v", "a", "l"};
     const size_t put_val_sizes[3] = {1, 1, 1};
     rocksdb_writebatch_putv_cf(wb, wb_cf, 2, put_keys, put_key_sizes, 3,
-                               put_vals, put_val_sizes);
+                               put_vals, put_val_sizes, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     // putv_cf concatenates: key="k"+"ey"="key", value="v"+"a"+"l"="val"
@@ -2086,16 +3527,20 @@ int main(int argc, char** argv) {
     rocksdb_writebatch_clear(wb);
     const char* del_keys[2] = {"k", "ey"};
     const size_t del_key_sizes[2] = {1, 2};
-    rocksdb_writebatch_deletev_cf(wb, wb_cf, 2, del_keys, del_key_sizes);
+    rocksdb_writebatch_deletev_cf(wb, wb_cf, 2, del_keys, del_key_sizes, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGetCF(db, roptions, wb_cf, "key", NULL);
 
     // Test delete_rangev_cf: concatenates slices for range deletion
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put_cf(wb, wb_cf, "a", 1, "1", 1);
-    rocksdb_writebatch_put_cf(wb, wb_cf, "b", 1, "2", 1);
-    rocksdb_writebatch_put_cf(wb, wb_cf, "c", 1, "3", 1);
+    rocksdb_writebatch_put_cf(wb, wb_cf, "a", 1, "1", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put_cf(wb, wb_cf, "b", 1, "2", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put_cf(wb, wb_cf, "c", 1, "3", 1, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGetCF(db, roptions, wb_cf, "a", "1");
@@ -2109,7 +3554,8 @@ int main(int argc, char** argv) {
     const size_t range_end_sizes[2] = {1, 0};
     rocksdb_writebatch_delete_rangev_cf(wb, wb_cf, 2, range_start,
                                         range_start_sizes, range_end,
-                                        range_end_sizes);
+                                        range_end_sizes, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     // Range [a, c) should delete "a" and "b", but not "c"
@@ -2130,11 +3576,13 @@ int main(int argc, char** argv) {
     const size_t k_sizes[2] = {1, 2};
     const char* v_list[3] = {"x", "y", "z"};
     const size_t v_sizes[3] = {1, 1, 1};
-    rocksdb_writebatch_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes);
+    rocksdb_writebatch_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGet(db, roptions, "zap", "xyz");
-    rocksdb_writebatch_delete(wb, "zap", 3);
+    rocksdb_writebatch_delete(wb, "zap", 3, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGet(db, roptions, "zap", NULL);
@@ -2152,7 +3600,8 @@ int main(int argc, char** argv) {
     const size_t v_sizes[3] = {1, 1, 1};
     rocksdb_writebatch_pop_save_point(wb, &err);
     CheckNoError(err);
-    rocksdb_writebatch_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes);
+    rocksdb_writebatch_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes, &err);
+    CheckNoError(err);
     rocksdb_writebatch_rollback_to_save_point(wb, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
@@ -2164,9 +3613,12 @@ int main(int argc, char** argv) {
   StartPhase("writebatch_rep");
   {
     rocksdb_writebatch_t* wb1 = rocksdb_writebatch_create();
-    rocksdb_writebatch_put(wb1, "baz", 3, "d", 1);
-    rocksdb_writebatch_put(wb1, "quux", 4, "e", 1);
-    rocksdb_writebatch_delete(wb1, "quux", 4);
+    rocksdb_writebatch_put(wb1, "baz", 3, "d", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put(wb1, "quux", 4, "e", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_delete(wb1, "quux", 4, &err);
+    CheckNoError(err);
     size_t repsize1 = 0;
     const char* rep = rocksdb_writebatch_data(wb1, &repsize1);
     rocksdb_writebatch_t* wb2 = rocksdb_writebatch_create_from(rep, repsize1);
@@ -2182,13 +3634,23 @@ int main(int argc, char** argv) {
   StartPhase("writebatch_wi");
   {
     rocksdb_writebatch_wi_t* wbi = rocksdb_writebatch_wi_create(0, 1);
-    rocksdb_writebatch_wi_put(wbi, "foo", 3, "a", 1);
+    rocksdb_writebatch_wi_put(wbi, "foo", 3, "a", 1, &err);
+    CheckNoError(err);
     rocksdb_writebatch_wi_clear(wbi);
-    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b", 1);
-    rocksdb_writebatch_wi_put(wbi, "box", 3, "c", 1);
-    rocksdb_writebatch_wi_delete(wbi, "bar", 3);
+    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_wi_put(wbi, "box", 3, "c", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_wi_delete(wbi, "bar", 3, &err);
+    CheckNoError(err);
     int count = rocksdb_writebatch_wi_count(wbi);
     CheckCondition(count == 3);
+
+    size_t data_size = rocksdb_writebatch_wi_get_data_size(wbi);
+    CheckCondition(data_size > 0);
+    rocksdb_writebatch_t* wb = rocksdb_writebatch_wi_get_write_batch(wbi);
+    CheckCondition(rocksdb_writebatch_count(wb) == count);
+
     size_t size;
     char* value;
     const char* pinned_value;
@@ -2234,11 +3696,14 @@ int main(int argc, char** argv) {
     const size_t k_sizes[2] = {1, 2};
     const char* v_list[3] = {"x", "y", "z"};
     const size_t v_sizes[3] = {1, 1, 1};
-    rocksdb_writebatch_wi_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes);
+    rocksdb_writebatch_wi_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes,
+                               &err);
+    CheckNoError(err);
     rocksdb_write_writebatch_wi(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGet(db, roptions, "zap", "xyz");
-    rocksdb_writebatch_wi_delete(wb, "zap", 3);
+    rocksdb_writebatch_wi_delete(wb, "zap", 3, &err);
+    CheckNoError(err);
     rocksdb_write_writebatch_wi(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGet(db, roptions, "zap", NULL);
@@ -2253,7 +3718,9 @@ int main(int argc, char** argv) {
     const size_t k_sizes[2] = {1, 2};
     const char* v_list[3] = {"x", "y", "z"};
     const size_t v_sizes[3] = {1, 1, 1};
-    rocksdb_writebatch_wi_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes);
+    rocksdb_writebatch_wi_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes,
+                               &err);
+    CheckNoError(err);
     rocksdb_writebatch_wi_rollback_to_save_point(wb, &err);
     CheckNoError(err);
     rocksdb_write_writebatch_wi(db, woptions, wb, &err);
@@ -2329,8 +3796,10 @@ int main(int argc, char** argv) {
   {
     rocksdb_iterator_t* base_iter = rocksdb_create_iterator(db, roptions);
     rocksdb_writebatch_wi_t* wbi = rocksdb_writebatch_wi_create(0, 1);
-    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b", 1);
-    rocksdb_writebatch_wi_delete(wbi, "foo", 3);
+    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_wi_delete(wbi, "foo", 3, &err);
+    CheckNoError(err);
     rocksdb_iterator_t* iter =
         rocksdb_writebatch_wi_create_iterator_with_base(wbi, base_iter);
     CheckCondition(!rocksdb_iter_valid(iter));
@@ -2364,11 +3833,14 @@ int main(int argc, char** argv) {
     rocksdb_readoptions_set_iterate_upper_bound(iter_roptions, "fool", 4);
     rocksdb_iterator_t* base_iter = rocksdb_create_iterator(db, iter_roptions);
     rocksdb_writebatch_wi_t* wbi = rocksdb_writebatch_wi_create(0, 1);
-    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b",
-                              1);  // should get filtered out
-    rocksdb_writebatch_wi_put(wbi, "cat", 3, "miau", 4);
-    rocksdb_writebatch_wi_put(wbi, "gnu", 3, "muh",
-                              3);  // should get filtered out
+    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b", 1,
+                              &err);  // should get filtered out
+    CheckNoError(err);
+    rocksdb_writebatch_wi_put(wbi, "cat", 3, "miau", 4, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_wi_put(wbi, "gnu", 3, "muh", 3,
+                              &err);  // should get filtered out
+    CheckNoError(err);
     rocksdb_iterator_t* iter =
         rocksdb_writebatch_wi_create_iterator_with_base_readopts(wbi, base_iter,
                                                                  iter_roptions);
@@ -2410,22 +3882,22 @@ int main(int argc, char** argv) {
     CheckMultiGetValues(3, vals, vals_sizes, errs, expected);
   }
 
-  StartPhase("zero_copy_get_pinned_v2");
+  StartPhase("zero_copy_get_pinned");
   {
     // Test new zero-copy get functions
 
-    // Test rocksdb_get_pinned_v2
-    rocksdb_pinnable_handle_t* handle =
-        rocksdb_get_pinned_v2(db, roptions, "foo", 3, &err);
+    // Test rocksdb_get_pinned
+    rocksdb_pinnableslice_t* handle =
+        rocksdb_get_pinned(db, roptions, "foo", 3, &err);
     CheckNoError(err);
     CheckCondition(handle != NULL);
     size_t val_len;
-    const char* val = rocksdb_pinnable_handle_get_value(handle, &val_len);
+    const char* val = rocksdb_pinnableslice_value(handle, &val_len);
     CheckEqual("hello", val, val_len);
-    rocksdb_pinnable_handle_destroy(handle);
+    rocksdb_pinnableslice_destroy(handle);
 
     // Test with non-existent key
-    handle = rocksdb_get_pinned_v2(db, roptions, "notfound", 8, &err);
+    handle = rocksdb_get_pinned(db, roptions, "notfound", 8, &err);
     CheckNoError(err);
     CheckCondition(handle == NULL);
 
@@ -2650,7 +4122,7 @@ int main(int argc, char** argv) {
     CheckNoError(err);
     rocksdb_put(db, woptions, s_key, 8, value1, 8, &err);
     snap = rocksdb_create_snapshot(db);
-    assert(snap != NULL);
+    CheckCondition(snap == NULL);
     rocksdb_put(db, woptions, s_key, 8, value2, 8, &err);
     CheckNoError(err);
     rocksdb_readoptions_set_snapshot(roptions, snap);
@@ -2862,8 +4334,13 @@ int main(int argc, char** argv) {
     db = rocksdb_open(db_options, dbname, &err);
     rocksdb_column_family_handle_t* cfh;
     cfh = rocksdb_create_column_family(db, db_options, "cf1", &err);
-    rocksdb_column_family_handle_destroy(cfh);
     CheckNoError(err);
+    rocksdb_column_family_handle_t* duplicate_cfh =
+        rocksdb_create_column_family(db, db_options, "cf1", &err);
+    CheckCondition(duplicate_cfh == NULL);
+    CheckCondition(err != NULL);
+    Free(&err);
+    rocksdb_column_family_handle_destroy(cfh);
     rocksdb_close(db);
 
     size_t cflen;
@@ -2969,12 +4446,16 @@ int main(int argc, char** argv) {
     CheckPinGetCF(db, roptions, handles[1], "foo", NULL);
 
     rocksdb_writebatch_t* wb = rocksdb_writebatch_create();
-    rocksdb_writebatch_put_cf(wb, handles[1], "baz", 3, "a", 1);
+    rocksdb_writebatch_put_cf(wb, handles[1], "baz", 3, "a", 1, &err);
+    CheckNoError(err);
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put_cf(wb, handles[1], "bar", 3, "b", 1);
-    rocksdb_writebatch_put_cf(wb, handles[1], "box", 3, "c", 1);
-    rocksdb_writebatch_put_cf(wb, handles[1], "buff", 4, "rocksdb", 7);
-    rocksdb_writebatch_delete_cf(wb, handles[1], "bar", 3);
+    rocksdb_writebatch_put_cf(wb, handles[1], "bar", 3, "b", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put_cf(wb, handles[1], "box", 3, "c", 1, &err);
+    rocksdb_writebatch_put_cf(wb, handles[1], "buff", 4, "rocksdb", 7, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_delete_cf(wb, handles[1], "bar", 3, &err);
+    CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGetCF(db, roptions, handles[1], "baz", NULL);
@@ -2988,14 +4469,22 @@ int main(int argc, char** argv) {
     rocksdb_writebatch_clear(wb);
     // Test WriteBatch iteration with Column Family
     int pos = 0;
-    rocksdb_writebatch_put_cf(wb, handles[1], "bar", 3, "b", 1);
-    rocksdb_writebatch_put_cf(wb, handles[1], "box", 3, "c", 1);
-    rocksdb_writebatch_delete_cf(wb, handles[1], "bar", 3);
-    rocksdb_writebatch_merge_cf(wb, handles[1], "box", 3, "cc", 2);
-    rocksdb_writebatch_put(wb, "foo", 3, "f", 1);
-    rocksdb_writebatch_delete(wb, "foo", 3);
-    rocksdb_writebatch_put(wb, "baz", 3, "a", 1);
-    rocksdb_writebatch_merge(wb, "baz", 3, "aa", 2);
+    rocksdb_writebatch_put_cf(wb, handles[1], "bar", 3, "b", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put_cf(wb, handles[1], "box", 3, "c", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_delete_cf(wb, handles[1], "bar", 3, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_merge_cf(wb, handles[1], "box", 3, "cc", 2, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put(wb, "foo", 3, "f", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_delete(wb, "foo", 3, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put(wb, "baz", 3, "a", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_merge(wb, "baz", 3, "aa", 2, &err);
+    CheckNoError(err);
     rocksdb_writebatch_iterate_cf(wb, &pos, CheckPutCF, CheckDelCF,
                                   CheckMergeCF);
     CheckCondition(pos == 8);
@@ -3164,9 +4653,9 @@ int main(int argc, char** argv) {
       const rocksdb_wal_file_t* last_wal_file;
       size_t wal_count;
 
-      rocksdb_pause_background_work(db, &err);
+      rocksdb_pause_background_work(db);
       CheckNoError(err);
-      rocksdb_continue_background_work(db, &err);
+      rocksdb_continue_background_work(db);
       CheckNoError(err);
 
       // Rewrite an existing key to guarantee WAL activity without changing
@@ -3233,18 +4722,18 @@ int main(int argc, char** argv) {
 
     // Test zero-copy get with column families
     {
-      rocksdb_pinnable_handle_t* handle =
-          rocksdb_get_pinned_cf_v2(db, roptions, handles[1], "box", 3, &err);
+      rocksdb_pinnableslice_t* handle =
+          rocksdb_get_pinned_cf(db, roptions, handles[1], "box", 3, &err);
       CheckNoError(err);
       CheckCondition(handle != NULL);
       size_t val_len;
-      const char* val = rocksdb_pinnable_handle_get_value(handle, &val_len);
+      const char* val = rocksdb_pinnableslice_value(handle, &val_len);
       CheckEqual("c", val, val_len);
-      rocksdb_pinnable_handle_destroy(handle);
+      rocksdb_pinnableslice_destroy(handle);
 
       // Test with non-existent key
-      handle = rocksdb_get_pinned_cf_v2(db, roptions, handles[1], "notfound", 8,
-                                        &err);
+      handle =
+          rocksdb_get_pinned_cf(db, roptions, handles[1], "notfound", 8, &err);
       CheckNoError(err);
       CheckCondition(handle == NULL);
 
@@ -3272,11 +4761,15 @@ int main(int argc, char** argv) {
 
     // Test WriteBatchWithIndex iteration with Column Family
     rocksdb_writebatch_wi_t* wbwi = rocksdb_writebatch_wi_create(0, true);
-    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "boat", 4, "row",
-                                 3);  // should be filtered out
-    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "buffy", 5, "charmed", 7);
-    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "bus", 3, "yellow",
-                                 6);  // should be filtered out
+    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "boat", 4, "row", 3,
+                                 &err);  // should be filtered out
+    CheckNoError(err);
+    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "buffy", 5, "charmed", 7,
+                                 &err);
+    CheckNoError(err);
+    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "bus", 3, "yellow", 6,
+                                 &err);  // should be filtered out
+    CheckNoError(err);
     rocksdb_readoptions_t* iter_roptions = rocksdb_readoptions_create();
     rocksdb_readoptions_set_iterate_lower_bound(iter_roptions, "bu", 2);
     rocksdb_readoptions_set_iterate_upper_bound(iter_roptions, "buffz", 5);
@@ -3648,10 +5141,10 @@ int main(int argc, char** argv) {
 
     {
       const char* expected_cf_names[1] = {"default"};
-      LoadAndCheckLatestOptions(dbname, env, false, cache, NULL, 1,
-                                expected_cf_names,
-                                "Invalid argument: leveldb.BytewiseComparator: "
-                                "does not match existing comparator foo");
+      LoadAndCheckLatestOptions(
+          dbname, env, false, cache, NULL, 1, expected_cf_names,
+          "[4|0] Invalid argument: leveldb.BytewiseComparator: "
+          "does not match existing comparator foo");
       LoadAndCheckLatestOptions(dbname, env, false, cache, cmp, 1,
                                 expected_cf_names, NULL);
     }
@@ -4690,6 +6183,93 @@ int main(int argc, char** argv) {
     rocksdb_options_destroy(o);
   }
 
+  StartPhase("import_column_family_options");
+  {
+    rocksdb_import_column_family_options_t* import_opt =
+        rocksdb_import_column_family_options_create();
+    CheckCondition(
+        0 == rocksdb_import_column_family_options_get_move_files(import_opt));
+    rocksdb_import_column_family_options_set_move_files(import_opt, 1);
+    CheckCondition(
+        1 == rocksdb_import_column_family_options_get_move_files(import_opt));
+    rocksdb_import_column_family_options_set_move_files(import_opt, 0);
+    CheckCondition(
+        0 == rocksdb_import_column_family_options_get_move_files(import_opt));
+    rocksdb_import_column_family_options_destroy(import_opt);
+  }
+
+  StartPhase("options_util");
+  {
+    err = NULL;
+    char options_db_path[200];
+    snprintf(options_db_path, sizeof(options_db_path),
+             "%s/rocksdb_c_test-options-%d", GetTempDir(), ((int)geteuid()));
+
+    rocksdb_options_t* util_options = rocksdb_options_create();
+    rocksdb_options_set_create_if_missing(util_options, 1);
+
+    rocksdb_destroy_db(util_options, options_db_path, &err);
+    CheckNoError(err);
+
+    rocksdb_t* util_db = rocksdb_open(util_options, options_db_path, &err);
+    CheckNoError(err);
+    rocksdb_close(util_db);
+
+    rocksdb_configoptions_t* config_opts = rocksdb_configoptions_create();
+    rocksdb_configoptions_set_delimiter(config_opts, ",");
+    rocksdb_configoptions_set_ignore_unknown_options(config_opts, 1);
+    rocksdb_configoptions_set_env(config_opts, env);
+    rocksdb_configoptions_set_input_strings_escaped(config_opts, 1);
+    rocksdb_configoptions_set_sanity_level(config_opts, 0x02);
+
+    const char* options_file = rocksdb_optionsutil_get_latest_options_file_name(
+        options_db_path, env, &err);
+    CheckNoError(err);
+    CheckCondition(options_file != NULL);
+
+    char options_file_path[512];
+    int options_file_path_len =
+        snprintf(options_file_path, sizeof(options_file_path), "%s/%s",
+                 options_db_path, options_file);
+    CheckCondition(options_file_path_len > 0);
+    CheckCondition(options_file_path_len < (int)sizeof(options_file_path));
+
+    rocksdb_options_t* loaded_db_opts = rocksdb_options_create();
+    rocksdb_loaded_cf_options_t* loaded =
+        rocksdb_optionsutil_load_latest_options(config_opts, options_db_path,
+                                                loaded_db_opts, &err);
+    CheckNoError(err);
+    CheckCondition(rocksdb_optionsutil_descriptors_count(loaded) == 1);
+    size_t cf_name_len = 0;
+    const char* cf_name =
+        rocksdb_optionsutil_descriptor_name(loaded, 0, &cf_name_len);
+    CheckCondition(cf_name != NULL);
+    CheckCondition(cf_name_len == strlen(cf_name));
+    CheckCondition(strcmp(cf_name, "default") == 0);
+    rocksdb_options_t* loaded_cf_opts =
+        rocksdb_optionsutil_descriptor_options(loaded, 0);
+    CheckCondition(loaded_cf_opts != NULL);
+
+    rocksdb_options_t* file_db_opts = rocksdb_options_create();
+    rocksdb_loaded_cf_options_t* loaded_from_file =
+        rocksdb_optionsutil_load_options_from_file(
+            config_opts, options_file_path, file_db_opts, &err);
+    CheckNoError(err);
+    CheckCondition(rocksdb_optionsutil_descriptors_count(loaded_from_file) ==
+                   rocksdb_optionsutil_descriptors_count(loaded));
+
+    rocksdb_optionsutil_descriptors_destroy(loaded_from_file);
+    rocksdb_optionsutil_descriptors_destroy(loaded);
+    rocksdb_configoptions_destroy(config_opts);
+    rocksdb_options_destroy(loaded_db_opts);
+    rocksdb_options_destroy(file_db_opts);
+    free((void*)options_file);
+
+    rocksdb_destroy_db(util_options, options_db_path, &err);
+    CheckNoError(err);
+    rocksdb_options_destroy(util_options);
+  }
+
   StartPhase("options_auto");
   {
     rocksdb_options_t* o;
@@ -4890,7 +6470,7 @@ int main(int argc, char** argv) {
     size_t val_len;
     char* iter_err = NULL;
     ListenerState listener_state = {0};
-    TableFilterState filter_state = {0};
+    CallbackTableFilterState filter_state = {0};
 
     snprintf(local_dbname, sizeof(local_dbname),
              "%s/rocksdb_c_test-%d-table-filter-listener", GetTempDir(),
@@ -4955,12 +6535,15 @@ int main(int argc, char** argv) {
 
     filter_state.hidden_num_entries = 2;
     CheckCondition(0 == rocksdb_readoptions_has_table_filter(local_roptions));
-    rocksdb_readoptions_set_table_filter(local_roptions, &filter_state,
-                                         TableFilterStateDestroy,
-                                         TableFilterCallback);
+    rocksdb_readoptions_set_table_filter_with_callback(
+        local_roptions, &filter_state, CallbackTableFilterStateDestroy,
+        TableFilterCallback);
     CheckCondition(1 == rocksdb_readoptions_has_table_filter(local_roptions));
 
     iter = rocksdb_create_iterator(local_db, local_roptions);
+    rocksdb_readoptions_clear_table_filter(local_roptions);
+    CheckCondition(0 == rocksdb_readoptions_has_table_filter(local_roptions));
+    CheckCondition(filter_state.destructor_calls == 0);
     rocksdb_iter_seek_to_first(iter);
     CheckCondition(rocksdb_iter_valid(iter));
     CheckIter(iter, "a", "1");
@@ -4978,18 +6561,16 @@ int main(int argc, char** argv) {
     rocksdb_iter_get_error(iter, &iter_err);
     CheckNoError(iter_err);
     rocksdb_iter_destroy(iter);
+    CheckCondition(filter_state.destructor_calls == 1);
 
     CheckCondition(filter_state.calls == 3);
     CheckCondition(filter_state.saw_entries_1);
     CheckCondition(filter_state.saw_entries_2);
     CheckCondition(filter_state.saw_entries_3);
 
-    rocksdb_readoptions_clear_table_filter(local_roptions);
-    CheckCondition(0 == rocksdb_readoptions_has_table_filter(local_roptions));
-    CheckCondition(filter_state.destructor_calls == 1);
-    rocksdb_readoptions_set_table_filter(local_roptions, &filter_state,
-                                         TableFilterStateDestroy,
-                                         TableFilterCallback);
+    rocksdb_readoptions_set_table_filter_with_callback(
+        local_roptions, &filter_state, CallbackTableFilterStateDestroy,
+        TableFilterCallback);
 
     rocksdb_compact_range(local_db, NULL, 0, NULL, 0);
     rocksdb_wait_for_compact(local_db, wait_options, &err);
@@ -5077,7 +6658,7 @@ int main(int argc, char** argv) {
 
     val = rocksdb_get(wal_db, wal_roptions, "k2", 2, &val_len, &err);
     CheckNoError(err);
-    CheckEqual("v2", val, val_len);
+    CheckEqual("filtered", val, val_len);
     Free(&val);
 
     rocksdb_close(wal_db);
@@ -5189,6 +6770,9 @@ int main(int argc, char** argv) {
   {
     rocksdb_ingestexternalfileoptions_t* io;
     io = rocksdb_ingestexternalfileoptions_create();
+    CheckCondition(!rocksdb_ingestexternalfileoptions_get_write_global_seqno(io));
+    rocksdb_ingestexternalfileoptions_set_write_global_seqno(io, 1);
+    CheckCondition(rocksdb_ingestexternalfileoptions_get_write_global_seqno(io));
 
     rocksdb_ingestexternalfileoptions_set_move_files(io, 1);
     CheckCondition(1 == rocksdb_ingestexternalfileoptions_get_move_files(io));
@@ -5252,7 +6836,7 @@ int main(int argc, char** argv) {
     allocator = rocksdb_jemalloc_nodump_allocator_create(&err);
     if (err != NULL) {
       // not supported on all platforms, allow unsupported error
-      const char* ni = "Not implemented: ";
+      const char* ni = "[3|0] Not implemented: ";
       size_t ni_len = strlen(ni);
       size_t err_len = strlen(err);
 
@@ -5308,6 +6892,10 @@ int main(int argc, char** argv) {
 
     rocksdb_env_set_background_threads(e, 10);
     CheckCondition(10 == rocksdb_env_get_background_threads(e));
+
+    rocksdb_env_set_background_threads_with_priority(e, 15, 1);
+    CheckCondition(15 ==
+                   rocksdb_env_get_background_threads_with_priority(e, 1));
 
     rocksdb_env_set_high_priority_background_threads(e, 20);
     CheckCondition(20 == rocksdb_env_get_high_priority_background_threads(e));
@@ -5373,6 +6961,45 @@ int main(int argc, char** argv) {
     rocksdb_universal_compaction_options_destroy(uco);
   }
 
+  StartPhase("compaction_options");
+  {
+    rocksdb_compactionoptions_t* comp_opts;
+    comp_opts = rocksdb_compactionoptions_create();
+
+    rocksdb_compactionoptions_set_compression(comp_opts,
+                                              rocksdb_snappy_compression);
+    CheckCondition(rocksdb_snappy_compression ==
+                   rocksdb_compactionoptions_get_compression(comp_opts));
+
+    rocksdb_compactionoptions_set_output_file_size_limit(comp_opts, 123456);
+    CheckCondition(
+        123456 ==
+        rocksdb_compactionoptions_get_output_file_size_limit(comp_opts));
+
+    rocksdb_compactionoptions_set_max_subcompactions(comp_opts, 7);
+    CheckCondition(7 ==
+                   rocksdb_compactionoptions_get_max_subcompactions(comp_opts));
+
+    rocksdb_compactionoptions_destroy(comp_opts);
+  }
+
+  StartPhase("compactionoptions_fifo");
+  {
+    rocksdb_compactionoptions_fifo_t* comp_fifo;
+    comp_fifo = rocksdb_compactionoptions_fifo_create();
+
+    rocksdb_compactionoptions_fifo_set_max_table_files_size(comp_fifo, 100000);
+    CheckCondition(
+        100000 ==
+        rocksdb_compactionoptions_fifo_max_table_files_size(comp_fifo));
+
+    rocksdb_compactionoptions_fifo_set_allow_compaction(comp_fifo, 1);
+    CheckCondition(1 ==
+                   rocksdb_compactionoptions_fifo_allow_compaction(comp_fifo));
+
+    rocksdb_compactionoptions_fifo_destroy(comp_fifo);
+  }
+
   StartPhase("fifo_compaction_options");
   {
     rocksdb_fifo_compaction_options_t* fco;
@@ -5410,6 +7037,44 @@ int main(int argc, char** argv) {
     rocksdb_fifo_compaction_options_destroy(fco);
   }
 
+  StartPhase("compactionoptions_universal");
+  {
+    rocksdb_compactionoptions_universal_t* comp_uni;
+    comp_uni = rocksdb_compactionoptions_universal_create();
+
+    rocksdb_compactionoptions_universal_set_size_ratio(comp_uni, 33);
+    CheckCondition(33 ==
+                   rocksdb_compactionoptions_universal_size_ratio(comp_uni));
+
+    rocksdb_compactionoptions_universal_set_min_merge_width(comp_uni, 5);
+    CheckCondition(
+        5 == rocksdb_compactionoptions_universal_min_merge_width(comp_uni));
+
+    rocksdb_compactionoptions_universal_set_max_merge_width(comp_uni, 11);
+    CheckCondition(
+        11 == rocksdb_compactionoptions_universal_max_merge_width(comp_uni));
+
+    rocksdb_compactionoptions_universal_set_max_size_amplification_percent(
+        comp_uni, 77);
+    CheckCondition(
+        77 ==
+        rocksdb_compactionoptions_universal_max_size_amplification_percent(
+            comp_uni));
+
+    rocksdb_compactionoptions_universal_set_compression_size_percent(comp_uni,
+                                                                     88);
+    CheckCondition(
+        88 ==
+        rocksdb_compactionoptions_universal_compression_size_percent(comp_uni));
+
+    rocksdb_compactionoptions_universal_set_stop_style(
+        comp_uni, rocksdb_similar_size_compaction_stop_style);
+    CheckCondition(rocksdb_similar_size_compaction_stop_style ==
+                   rocksdb_compactionoptions_universal_stop_style(comp_uni));
+
+    rocksdb_compactionoptions_universal_destroy(comp_uni);
+  }
+
   StartPhase("backup_engine_option");
   {
     rocksdb_backup_engine_options_t* bdo;
@@ -5417,6 +7082,11 @@ int main(int argc, char** argv) {
     size_t len;
     bdo = rocksdb_backup_engine_options_create("path");
 
+    rate_limiter =
+        rocksdb_ratelimiter_create(1000 * 1024 * 1024, 100 * 1000, 10);
+    rocksdb_backup_engine_options_set_backup_rate_limiter(bdo, rate_limiter);
+    rocksdb_backup_engine_options_set_restore_rate_limiter(bdo, rate_limiter);
+    rocksdb_ratelimiter_destroy(rate_limiter);
     str = rocksdb_backup_engine_options_get_backup_dir(bdo, &len);
     CheckEqual("path", str, len);
 
@@ -5526,6 +7196,27 @@ int main(int argc, char** argv) {
             bdo));
 
     rocksdb_backup_engine_options_destroy(bdo);
+  }
+
+  StartPhase("compression_options_object");
+  {
+    rocksdb_compression_options_t* comp_opt;
+    comp_opt = rocksdb_compression_options_create();
+
+    rocksdb_compression_options_set_window_bits(comp_opt, 15);
+    CheckCondition(15 == rocksdb_compression_options_get_window_bits(comp_opt));
+
+    rocksdb_compression_options_set_level(comp_opt, 3);
+    CheckCondition(3 == rocksdb_compression_options_get_level(comp_opt));
+
+    rocksdb_compression_options_set_strategy(comp_opt, 2);
+    CheckCondition(2 == rocksdb_compression_options_get_strategy(comp_opt));
+
+    rocksdb_compression_options_set_max_dict_bytes(comp_opt, 4096);
+    CheckCondition(4096 ==
+                   rocksdb_compression_options_get_max_dict_bytes(comp_opt));
+
+    rocksdb_compression_options_destroy(comp_opt);
   }
 
   StartPhase("restore_options");
@@ -5800,11 +7491,37 @@ int main(int argc, char** argv) {
 
     // write batch into TransactionDB
     rocksdb_writebatch_t* wb = rocksdb_writebatch_create();
-    rocksdb_writebatch_put(wb, "foo", 3, "a", 1);
+    rocksdb_writebatch_put(wb, "foo", 3, "a", 1, &err);
+    CheckNoError(err);
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put(wb, "bar", 3, "b", 1);
-    rocksdb_writebatch_put(wb, "box", 3, "c", 1);
-    rocksdb_writebatch_delete(wb, "bar", 3);
+    rocksdb_writebatch_put(wb, "bar", 3, "b", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_put(wb, "box", 3, "c", 1, &err);
+    CheckNoError(err);
+    rocksdb_writebatch_delete(wb, "bar", 3, &err);
+    CheckNoError(err);
+
+    CheckCondition(rocksdb_writebatch_has_put(wb));
+    CheckCondition(rocksdb_writebatch_has_delete(wb));
+    CheckCondition(0 == rocksdb_writebatch_has_single_delete(wb));
+    CheckCondition(0 == rocksdb_writebatch_has_delete_range(wb));
+    CheckCondition(0 == rocksdb_writebatch_has_merge(wb));
+    CheckCondition(0 == rocksdb_writebatch_has_rollback(wb));
+    CheckCondition(0 == rocksdb_writebatch_has_commit(wb));
+    CheckCondition(0 == rocksdb_writebatch_has_begin_prepare(wb));
+    CheckCondition(0 == rocksdb_writebatch_has_end_prepare(wb));
+
+    // CheckCondition(rocksdb_writebatch_get_data_size(wb) > 0);
+
+    rocksdb_writebatch_mark_wal_termination_point(wb);
+    rocksdb_save_point_t* sp = rocksdb_writebatch_get_wal_termination_point(wb);
+
+    CheckCondition(rocksdb_save_point_get_size(sp) > 0);
+    CheckCondition(rocksdb_save_point_get_count(sp) > 0);
+    CheckCondition(rocksdb_save_point_get_content_flags(sp) > 0);
+    CheckCondition(!rocksdb_save_point_is_cleared(sp));
+    rocksdb_save_point_destroy(sp);
+
     rocksdb_transactiondb_write(txn_db, woptions, wb, &err);
     rocksdb_writebatch_destroy(wb);
     CheckTxnDBGet(txn_db, roptions, "box", "c");
@@ -5924,8 +7641,14 @@ int main(int argc, char** argv) {
     // reuse old transaction
     txn = rocksdb_transaction_begin(txn_db, woptions, txn_options, txn);
 
-    // snapshot
     const rocksdb_snapshot_t* snapshot;
+    rocksdb_transaction_set_snapshot(txn);
+    snapshot = rocksdb_transaction_get_snapshot(txn);
+    CheckCondition(snapshot != NULL);
+    rocksdb_transaction_snapshot_destroy(snapshot);
+    rocksdb_transaction_clear_snapshot(txn);
+
+    // snapshot
     snapshot = rocksdb_transactiondb_create_snapshot(txn_db);
     rocksdb_readoptions_set_snapshot(roptions, snapshot);
 
@@ -5989,6 +7712,12 @@ int main(int argc, char** argv) {
     cfh = rocksdb_transactiondb_create_column_family(txn_db, options,
                                                      "txn_db_cf", &err);
     CheckNoError(err);
+    rocksdb_column_family_handle_t* duplicate_cfh =
+        rocksdb_transactiondb_create_column_family(txn_db, options, "txn_db_cf",
+                                                   &err);
+    CheckCondition(duplicate_cfh == NULL);
+    CheckCondition(err != NULL);
+    Free(&err);
 
     rocksdb_transactiondb_put_cf(txn_db, woptions, cfh, "cf_foo", 6, "cf_hello",
                                  8, &err);
@@ -6012,6 +7741,39 @@ int main(int argc, char** argv) {
     CheckNoError(err);
     CheckTxnDBGetCF(txn_db, roptions, cfh, "cf_foo", NULL);
     CheckTxnDBPinGetCF(txn_db, roptions, cfh, "cf_foo", NULL);
+
+    // A column family created after the database was opened must be usable
+    // from a transaction: creating it through the transaction database is what
+    // registers it with the lock manager. Created through the base database
+    // instead, every locking call below fails with "Column family id not
+    // found". The name carries an embedded NUL to cover the length-aware
+    // entry point at the same time.
+    {
+      char runtime_cf_name[] = {'t', 'x', 'n', '\0', 'c', 'f'};
+      rocksdb_column_family_handle_t* runtime_cfh =
+          rocksdb_transactiondb_create_column_family_with_length(
+              txn_db, options, runtime_cf_name, sizeof(runtime_cf_name), &err);
+      CheckNoError(err);
+
+      rocksdb_transaction_t* runtime_txn =
+          rocksdb_transaction_begin(txn_db, woptions, txn_options, NULL);
+      rocksdb_transaction_put_cf(runtime_txn, runtime_cfh, "rt_foo", 6,
+                                 "rt_hello", 8, &err);
+      CheckNoError(err);
+      CheckTxnGetCF(runtime_txn, roptions, runtime_cfh, "rt_foo", "rt_hello");
+      CheckTxnGetForUpdateCF(runtime_txn, roptions, runtime_cfh, "rt_foo",
+                             "rt_hello");
+      rocksdb_transaction_commit(runtime_txn, &err);
+      CheckNoError(err);
+      rocksdb_transaction_destroy(runtime_txn);
+
+      CheckTxnDBGetCF(txn_db, roptions, runtime_cfh, "rt_foo", "rt_hello");
+
+      // Dropping through the transaction database releases the lock map too.
+      rocksdb_transactiondb_drop_column_family(txn_db, runtime_cfh, &err);
+      CheckNoError(err);
+      rocksdb_column_family_handle_destroy(runtime_cfh);
+    }
 
     // memory usage
     rocksdb_t* base_db = rocksdb_transactiondb_get_base_db(txn_db);
@@ -6065,6 +7827,9 @@ int main(int argc, char** argv) {
     CheckNoError(err);
 
     rocksdb_transaction_options_set_skip_prepare(txn_options, 0);
+    CheckCondition(rocksdb_transaction_options_get_skip_prepare(txn_options) ==
+                   0);
+
     txn = rocksdb_transaction_begin(txn_db, woptions, txn_options, NULL);
     rocksdb_transaction_commit(txn, &err);
     CheckCondition(err != NULL);
@@ -6152,6 +7917,12 @@ int main(int argc, char** argv) {
     txn_db_options = rocksdb_transactiondb_options_create();
     rocksdb_transactiondb_options_set_transaction_lock_timeout(txn_db_options,
                                                                0);
+
+    int64_t lock_timeout =
+        rocksdb_transactiondb_options_get_transaction_lock_timeout(
+            txn_db_options);
+    CheckCondition(lock_timeout == 0);
+
     txn_options = rocksdb_transaction_options_create();
     rocksdb_options_set_create_if_missing(options, 1);
     txn_db = rocksdb_transactiondb_open(options, txn_db_options, dbname, &err);
@@ -6187,6 +7958,14 @@ int main(int argc, char** argv) {
     // get-for-update conflict
     CheckCondition(conflict_err != NULL);
     Free(&conflict_err);
+    {
+      size_t waiting_txn_count = 1;
+      uint64_t* waiting_txns = rocksdb_transaction_get_waiting_txns(
+          txn2, NULL, NULL, 0, &waiting_txn_count);
+      CheckCondition(waiting_txn_count > 0);
+      CheckCondition(waiting_txns != NULL);
+      rocksdb_transaction_waiting_txns_destroy(waiting_txns);
+    }
 
     // commit
     rocksdb_transaction_commit(txn, &err);
@@ -6379,15 +8158,16 @@ int main(int argc, char** argv) {
     rocksdb_list_column_families_destroy(column_fams, cf_len);
 
     const char* cf_names[3] = {"default", "txn_db_cf1", "txn_db_cf2"};
+    const size_t cf_name_lengths[3] = {strlen("default"), strlen("txn_db_cf1"),
+                                       strlen("txn_db_cf2")};
     rocksdb_options_t* cf_options = rocksdb_options_create();
     const rocksdb_options_t* cf_opts[3] = {cf_options, cf_options, cf_options};
 
     rocksdb_options_set_error_if_exists(cf_options, 0);
     rocksdb_column_family_handle_t* cf_handles[3];
-    otxn_db =
-        rocksdb_optimistictransactiondb_open_column_families_with_otxn_db_options(
-            db_options, otxn_db_open_options, dbname, 3, cf_names, cf_opts,
-            cf_handles, &err);
+    otxn_db = rocksdb_optimistictransactiondb_open_column_families_with_lengths(
+        db_options, dbname, 3, cf_names, cf_name_lengths, cf_opts, cf_handles,
+        &err);
     CheckNoError(err);
     rocksdb_transaction_t* txn_cf = rocksdb_optimistictransaction_begin(
         otxn_db, woptions, otxn_options, NULL);
@@ -6542,6 +8322,7 @@ int main(int argc, char** argv) {
   StartPhase("statistics");
   {
     const uint32_t BYTES_WRITTEN_TICKER = 61;
+    const uint32_t DB_GET_HIST = 0;
     const uint32_t DB_WRITE_HIST = 1;
 
     rocksdb_statistics_histogram_data_t* hist =
@@ -6601,7 +8382,135 @@ int main(int argc, char** argv) {
     CheckCondition(0 != rocksdb_statistics_histogram_data_get_count(hist));
     CheckCondition(0 != rocksdb_statistics_histogram_data_get_sum(hist));
 
+    uint64_t ticker_before = rocksdb_options_statistics_get_ticker_count(
+        options, BYTES_WRITTEN_TICKER);
+    uint64_t ticker_reset =
+        rocksdb_options_statistics_get_and_reset_ticker_count(
+            options, BYTES_WRITTEN_TICKER);
+    CheckCondition(ticker_reset == ticker_before);
+    CheckCondition(0 == rocksdb_options_statistics_get_ticker_count(
+                            options, BYTES_WRITTEN_TICKER));
+
+    size_t hist_str_len = 0;
+    char* hist_str = rocksdb_options_statistics_get_histogram_string(
+        options, DB_WRITE_HIST, &hist_str_len);
+    CheckCondition(hist_str != NULL);
+    CheckCondition(hist_str_len == strlen(hist_str));
+    free(hist_str);
+
+    const uint64_t writes_before =
+        rocksdb_statistics_histogram_data_get_count(hist);
+    rocksdb_options_statistics_set_histograms(options, &DB_GET_HIST, 1);
+    rocksdb_put(db, woptions, "filtered-write", 14, "v", 1, &err);
+    CheckNoError(err);
+    rocksdb_options_statistics_get_histogram_data(options, DB_WRITE_HIST, hist);
+    CheckCondition(writes_before ==
+                   rocksdb_statistics_histogram_data_get_count(hist));
+
+    rocksdb_options_statistics_set_histograms(options, NULL, 0);
+    rocksdb_put(db, woptions, "unfiltered-write", 16, "v", 1, &err);
+    CheckNoError(err);
+    rocksdb_options_statistics_get_histogram_data(options, DB_WRITE_HIST, hist);
+    CheckCondition(writes_before <
+                   rocksdb_statistics_histogram_data_get_count(hist));
+
     rocksdb_statistics_histogram_data_destroy(hist);
+  }
+
+  StartPhase("perf_level");
+  {
+    rocksdb_set_perf_level(rocksdb_enable_time_and_cpu_time_except_for_mutex);
+    CheckCondition(rocksdb_get_perf_level() ==
+                   rocksdb_enable_time_and_cpu_time_except_for_mutex);
+    rocksdb_set_perf_level(rocksdb_disable);
+    CheckCondition(rocksdb_get_perf_level() == rocksdb_disable);
+  }
+
+  StartPhase("event_listener_helpers");
+  {
+    memset(&g_listener_ctx, 0, sizeof(g_listener_ctx));
+    rocksdb_put(db, woptions, "listener-key", 12, "value", 5, &err);
+    CheckNoError(err);
+
+    rocksdb_flushoptions_t* flush_opts = rocksdb_flushoptions_create();
+    rocksdb_flushoptions_set_wait(flush_opts, 1);
+    rocksdb_flush(db, flush_opts, &err);
+    CheckNoError(err);
+    rocksdb_flushoptions_destroy(flush_opts);
+
+    CheckCondition(g_listener_ctx.flush_called > 0);
+    CheckCondition(g_listener_ctx.flush_cf_id == 0);
+    CheckCondition(g_listener_ctx.flush_thread_id != 0);
+    CheckCondition(g_listener_ctx.flush_job_id >= 0);
+    CheckCondition(g_listener_ctx.flush_reason == 0x0a);
+    CheckCondition(g_listener_ctx.table_props_present);
+    CheckCondition(g_listener_ctx.table_props_data_size ==
+                   g_listener_ctx.table_props_data_size_get);
+    CheckCondition((int64_t)g_listener_ctx.table_props_num_entries >= 0);
+    CheckCondition(g_listener_ctx.table_props_cf_name_len ==
+                   strlen(g_listener_ctx.table_props_cf_name));
+    CheckCondition(g_listener_ctx.table_props_comparator_len ==
+                   strlen(g_listener_ctx.table_props_comparator));
+    CheckCondition(g_listener_ctx.table_props_compression_len ==
+                   strlen(g_listener_ctx.table_props_compression));
+
+    rocksdb_compact_range(db, NULL, 0, NULL, 0);
+    CheckCondition(g_listener_ctx.compaction_called > 0);
+    CheckCondition(g_listener_ctx.compaction_thread_id != 0);
+    CheckCondition(g_listener_ctx.compaction_job_id >= 0);
+    CheckCondition(g_listener_ctx.compaction_compression ==
+                   rocksdb_no_compression);
+    CheckCondition(
+        (int64_t)g_listener_ctx.compaction_stats_num_records_replaced >= 0);
+    CheckCondition((int64_t)g_listener_ctx.compaction_stats_file_write_nanos >=
+                   0);
+
+    rocksdb_envoptions_t* ingest_env = rocksdb_envoptions_create();
+    rocksdb_sstfilewriter_t* ingest_writer =
+        rocksdb_sstfilewriter_create(ingest_env, options);
+    remove(sstfilename);
+    rocksdb_sstfilewriter_open(ingest_writer, sstfilename, &err);
+    CheckNoError(err);
+    rocksdb_sstfilewriter_put(ingest_writer, "listener-ingest-1", 18, "ivalue",
+                              6, &err);
+    CheckNoError(err);
+    rocksdb_sstfilewriter_put(ingest_writer, "listener-ingest-2", 18, "ivalue2",
+                              7, &err);
+    CheckNoError(err);
+    rocksdb_sstfilewriter_finish(ingest_writer, &err);
+    CheckNoError(err);
+
+    const char* ingest_files[1] = {sstfilename};
+    rocksdb_ingestexternalfileoptions_t* ingest_opts =
+        rocksdb_ingestexternalfileoptions_create();
+    rocksdb_ingest_external_file(db, ingest_files, 1, ingest_opts, &err);
+    CheckNoError(err);
+    rocksdb_ingestexternalfileoptions_destroy(ingest_opts);
+    rocksdb_sstfilewriter_destroy(ingest_writer);
+    rocksdb_envoptions_destroy(ingest_env);
+
+    CheckCondition(g_listener_ctx.external_ingest_called > 0);
+    CheckCondition(g_listener_ctx.external_file_path_len ==
+                   strlen(g_listener_ctx.external_file_path));
+    CheckCondition(g_listener_ctx.external_table_props_present);
+    CheckCondition(g_listener_ctx.external_table_props_num_entries > 0);
+
+    rocksdb_delete(db, woptions, "listener-ingest-1", 18, &err);
+    CheckNoError(err);
+    rocksdb_delete(db, woptions, "listener-ingest-2", 18, &err);
+    CheckNoError(err);
+    remove(sstfilename);
+  }
+
+  StartPhase("livefiles_path");
+  {
+    const rocksdb_livefiles_t* livefiles = rocksdb_livefiles(db);
+    int livefile_count = rocksdb_livefiles_count(livefiles);
+    CheckCondition(livefile_count > 0);
+    const char* path = rocksdb_livefiles_path(livefiles, 0);
+    CheckCondition(path != NULL);
+    CheckCondition(strstr(path, dbname) != NULL);
+    rocksdb_livefiles_destroy(livefiles);
   }
 
   StartPhase("wait_for_compact_options");
@@ -7274,8 +9183,542 @@ int main(int argc, char** argv) {
     CheckCondition(0.75 == rocksdb_sst_file_manager_get_max_trash_db_ratio(
                                sst_file_manager));
 
+    rocksdb_options_t* sfm_options = rocksdb_options_create();
+    rocksdb_options_set_sst_file_manager(sfm_options, sst_file_manager);
+    rocksdb_options_set_sst_file_manager(sfm_options, NULL);
+    rocksdb_options_destroy(sfm_options);
+
     rocksdb_sst_file_manager_destroy(sst_file_manager);
   }
+
+  StartPhase("mutable_cf_options_api");
+  {
+    rocksdb_mutable_cf_options_t* mutable_cf =
+        rocksdb_mutable_cf_options_create();
+    rocksdb_mutable_cf_options_set_write_buffer_size(mutable_cf, 2048);
+    rocksdb_mutable_cf_options_set_disable_auto_compactions(mutable_cf, 1);
+    rocksdb_mutable_cf_options_set_level0_file_num_compaction_trigger(
+        mutable_cf, 4);
+    rocksdb_mutable_cf_options_set_max_compaction_bytes(mutable_cf, 4096);
+    rocksdb_mutable_cf_options_set_max_bytes_for_level_base(mutable_cf, 8192);
+    rocksdb_mutable_cf_options_set_compression(mutable_cf,
+                                               rocksdb_no_compression);
+    CheckCondition(
+        rocksdb_mutable_cf_options_get_write_buffer_size(mutable_cf) == 2048);
+    CheckCondition(rocksdb_mutable_cf_options_get_disable_auto_compactions(
+                       mutable_cf) == 1);
+    CheckCondition(
+        rocksdb_mutable_cf_options_get_level0_file_num_compaction_trigger(
+            mutable_cf) == 4);
+    CheckCondition(rocksdb_mutable_cf_options_get_max_compaction_bytes(
+                       mutable_cf) == 4096);
+    CheckCondition(rocksdb_mutable_cf_options_get_max_bytes_for_level_base(
+                       mutable_cf) == 8192);
+    CheckCondition(rocksdb_mutable_cf_options_get_compression(mutable_cf) ==
+                   rocksdb_no_compression);
+
+    rocksdb_mutable_cf_options_t* mutable_cf_clone =
+        rocksdb_mutable_cf_options_clone(mutable_cf);
+    CheckCondition(rocksdb_mutable_cf_options_get_write_buffer_size(
+                       mutable_cf_clone) == 2048);
+    rocksdb_mutable_cf_options_destroy(mutable_cf_clone);
+
+    char* mutable_cf_err = NULL;
+    rocksdb_mutable_cf_options_t* mutable_cf_from_string =
+        rocksdb_mutable_cf_options_create_from_string(
+            "write_buffer_size=4096;disable_auto_compactions=true", 0,
+            &mutable_cf_err);
+    CheckNoError(mutable_cf_err);
+    CheckCondition(rocksdb_mutable_cf_options_get_write_buffer_size(
+                       mutable_cf_from_string) == 4096);
+    CheckCondition(rocksdb_mutable_cf_options_get_disable_auto_compactions(
+                       mutable_cf_from_string) == 1);
+    rocksdb_mutable_cf_options_destroy(mutable_cf_from_string);
+
+    mutable_cf_err = NULL;
+    rocksdb_mutable_cf_options_t* mutable_cf_ignore_unknown =
+        rocksdb_mutable_cf_options_create_from_string("unknown_option=5", 1,
+                                                      &mutable_cf_err);
+    CheckNoError(mutable_cf_err);
+    rocksdb_mutable_cf_options_destroy(mutable_cf_ignore_unknown);
+
+    mutable_cf_err = NULL;
+    rocksdb_mutable_cf_options_t* mutable_cf_error =
+        rocksdb_mutable_cf_options_create_from_string("unknown_option=5", 0,
+                                                      &mutable_cf_err);
+    CheckCondition(mutable_cf_error == NULL);
+    CheckCondition(mutable_cf_err != NULL);
+    free(mutable_cf_err);
+
+    rocksdb_mutable_cf_options_destroy(mutable_cf);
+  }
+
+  StartPhase("mutable_db_options_api");
+  {
+    rocksdb_mutable_db_options_t* mutable_db =
+        rocksdb_mutable_db_options_create();
+    rocksdb_mutable_db_options_set_max_background_jobs(mutable_db, 3);
+    rocksdb_mutable_db_options_set_max_background_compactions(mutable_db, 2);
+    rocksdb_mutable_db_options_set_avoid_flush_during_shutdown(mutable_db, 1);
+    rocksdb_mutable_db_options_set_writable_file_max_buffer_size(mutable_db,
+                                                                 1024);
+    rocksdb_mutable_db_options_set_delayed_write_rate(mutable_db, 2048);
+    rocksdb_mutable_db_options_set_max_total_wal_size(mutable_db, 4096);
+    rocksdb_mutable_db_options_set_delete_obsolete_files_period_micros(
+        mutable_db, 1234);
+    rocksdb_mutable_db_options_set_stats_dump_period_sec(mutable_db, 55);
+    rocksdb_mutable_db_options_set_stats_persist_period_sec(mutable_db, 77);
+    rocksdb_mutable_db_options_set_stats_history_buffer_size(mutable_db, 8888);
+    rocksdb_mutable_db_options_set_max_open_files(mutable_db, 50);
+    rocksdb_mutable_db_options_set_bytes_per_sync(mutable_db, 512);
+    rocksdb_mutable_db_options_set_wal_bytes_per_sync(mutable_db, 256);
+    rocksdb_mutable_db_options_set_strict_bytes_per_sync(mutable_db, 1);
+    rocksdb_mutable_db_options_set_compaction_readahead_size(mutable_db, 64);
+    rocksdb_mutable_db_options_set_daily_offpeak_time_utc(mutable_db,
+                                                          "01:02-03:04");
+
+    CheckCondition(
+        rocksdb_mutable_db_options_get_max_background_jobs(mutable_db) == 3);
+    CheckCondition(rocksdb_mutable_db_options_get_max_background_compactions(
+                       mutable_db) == 2);
+    CheckCondition(rocksdb_mutable_db_options_get_avoid_flush_during_shutdown(
+                       mutable_db) == 1);
+    CheckCondition(rocksdb_mutable_db_options_get_writable_file_max_buffer_size(
+                       mutable_db) == 1024);
+    CheckCondition(
+        rocksdb_mutable_db_options_get_delayed_write_rate(mutable_db) == 2048);
+    CheckCondition(
+        rocksdb_mutable_db_options_get_max_total_wal_size(mutable_db) == 4096);
+    CheckCondition(
+        rocksdb_mutable_db_options_get_delete_obsolete_files_period_micros(
+            mutable_db) == 1234);
+    CheckCondition(
+        rocksdb_mutable_db_options_get_stats_dump_period_sec(mutable_db) == 55);
+    CheckCondition(rocksdb_mutable_db_options_get_stats_persist_period_sec(
+                       mutable_db) == 77);
+    CheckCondition(rocksdb_mutable_db_options_get_stats_history_buffer_size(
+                       mutable_db) == 8888);
+    CheckCondition(rocksdb_mutable_db_options_get_max_open_files(mutable_db) ==
+                   50);
+    CheckCondition(rocksdb_mutable_db_options_get_bytes_per_sync(mutable_db) ==
+                   512);
+    CheckCondition(
+        rocksdb_mutable_db_options_get_wal_bytes_per_sync(mutable_db) == 256);
+    CheckCondition(
+        rocksdb_mutable_db_options_get_strict_bytes_per_sync(mutable_db) == 1);
+    CheckCondition(rocksdb_mutable_db_options_get_compaction_readahead_size(
+                       mutable_db) == 64);
+    CheckCondition(strcmp(rocksdb_mutable_db_options_get_daily_offpeak_time_utc(
+                              mutable_db),
+                          "01:02-03:04") == 0);
+
+    rocksdb_mutable_db_options_t* mutable_db_clone =
+        rocksdb_mutable_db_options_clone(mutable_db);
+    CheckCondition(rocksdb_mutable_db_options_get_max_background_jobs(
+                       mutable_db_clone) == 3);
+    rocksdb_mutable_db_options_destroy(mutable_db_clone);
+
+    char* mutable_db_err = NULL;
+    rocksdb_mutable_db_options_t* mutable_db_from_string =
+        rocksdb_mutable_db_options_create_from_string(
+            "max_background_jobs=7;avoid_flush_during_shutdown=true", 0,
+            &mutable_db_err);
+    CheckNoError(mutable_db_err);
+    CheckCondition(rocksdb_mutable_db_options_get_max_background_jobs(
+                       mutable_db_from_string) == 7);
+    CheckCondition(rocksdb_mutable_db_options_get_avoid_flush_during_shutdown(
+                       mutable_db_from_string) == 1);
+    rocksdb_mutable_db_options_destroy(mutable_db_from_string);
+
+    mutable_db_err = NULL;
+    rocksdb_mutable_db_options_t* mutable_db_ignore_unknown =
+        rocksdb_mutable_db_options_create_from_string("unknown_option=1", 1,
+                                                      &mutable_db_err);
+    CheckNoError(mutable_db_err);
+    rocksdb_mutable_db_options_destroy(mutable_db_ignore_unknown);
+
+    mutable_db_err = NULL;
+    rocksdb_mutable_db_options_t* mutable_db_error =
+        rocksdb_mutable_db_options_create_from_string("unknown_option=1", 0,
+                                                      &mutable_db_err);
+    CheckCondition(mutable_db_error == NULL);
+    CheckCondition(mutable_db_err != NULL);
+    free(mutable_db_err);
+
+    rocksdb_mutable_db_options_set_daily_offpeak_time_utc(mutable_db, NULL);
+    CheckCondition(strcmp(rocksdb_mutable_db_options_get_daily_offpeak_time_utc(
+                              mutable_db),
+                          "") == 0);
+
+    rocksdb_mutable_db_options_destroy(mutable_db);
+  }
+
+  StartPhase("logger_factory");
+  {
+    LoggerCallbackState logger_state;
+    logger_state.destructor_called = 0;
+    logger_state.callback_called = 0;
+    logger_state.last_level = -1;
+    rocksdb_logger_t* logger = rocksdb_logger_create(
+        &logger_state, TestLoggerDestructor, TestLoggerCallback);
+    CheckCondition(logger != NULL);
+    rocksdb_logger_destroy(logger);
+    CheckCondition(logger_state.destructor_called == 1);
+    CheckCondition(logger_state.callback_called == 0);
+  }
+
+  StartPhase("table_filter_api");
+  {
+    TableFilterState filter_state;
+    filter_state.destructor_called = 0;
+    filter_state.callback_called = 0;
+    rocksdb_table_filter_t* filter = rocksdb_table_filter_create(
+        &filter_state, TestTableFilterDestructor, TestTableFilterCallback);
+    CheckCondition(filter != NULL);
+    rocksdb_readoptions_t* local_roptions = rocksdb_readoptions_create();
+    CheckCondition(rocksdb_readoptions_has_table_filter(local_roptions) == 0);
+    rocksdb_readoptions_set_table_filter(local_roptions, filter);
+    CheckCondition(rocksdb_readoptions_has_table_filter(local_roptions) == 1);
+    rocksdb_readoptions_clear_table_filter(local_roptions);
+    CheckCondition(rocksdb_readoptions_has_table_filter(local_roptions) == 0);
+    CheckCondition(filter_state.destructor_called == 0);
+    rocksdb_readoptions_set_table_filter(local_roptions, filter);
+    rocksdb_readoptions_set_table_filter(local_roptions, NULL);
+    CheckCondition(rocksdb_readoptions_has_table_filter(local_roptions) == 0);
+    rocksdb_readoptions_destroy(local_roptions);
+    rocksdb_table_filter_destroy(filter);
+    CheckCondition(filter_state.destructor_called == 1);
+  }
+
+  StartPhase("mem_and_timed_env_creation");
+  {
+    rocksdb_env_t* base_env_local = rocksdb_create_default_env();
+    rocksdb_env_t* mem_env_local = rocksdb_mem_env_create(base_env_local);
+    rocksdb_env_t* timed_env_local = rocksdb_timed_env_create(base_env_local);
+    CheckCondition(mem_env_local != NULL);
+    CheckCondition(timed_env_local != NULL);
+    rocksdb_env_destroy(mem_env_local);
+    rocksdb_env_destroy(timed_env_local);
+    rocksdb_env_destroy(base_env_local);
+  }
+
+  StartPhase("persistent_cache_factory");
+  {
+    rocksdb_env_t* cache_env = rocksdb_create_default_env();
+    char persistent_cache_path[200];
+    snprintf(persistent_cache_path, sizeof(persistent_cache_path),
+             "%s/rocksdb_c_test-%d-pcache", GetTempDir(), (int)geteuid());
+    char* cache_err = NULL;
+    rocksdb_create_dir_if_missing(cache_env, persistent_cache_path, &cache_err);
+    CheckNoError(cache_err);
+    const uint64_t kCacheSizeBytes = 128ull * 1024 * 1024;
+    rocksdb_persistent_cache_t* persistent_cache =
+        rocksdb_persistent_cache_create(cache_env, persistent_cache_path,
+                                        kCacheSizeBytes, NULL, 0, &cache_err);
+    CheckNoError(cache_err);
+    CheckCondition(persistent_cache != NULL);
+    rocksdb_persistent_cache_destroy(persistent_cache);
+    rocksdb_env_destroy(cache_env);
+  }
+
+  StartPhase("persistent_cache_table_attachment");
+  {
+    rocksdb_env_t* cache_env = rocksdb_create_default_env();
+    rocksdb_persistent_cache_t* caches[2];
+    LoggerCallbackState cache_loggers[2] = {{0}, {0}};
+    rocksdb_block_based_table_options_t* tables[2];
+    rocksdb_options_t* db_options[3];
+    const uint64_t cache_size_bytes = 128ull * 1024 * 1024;
+    const uint64_t test_id = GetTestId();
+    char* cache_err = NULL;
+    char value[8192];
+    memset(value, 'p', sizeof(value) - 1);
+    value[sizeof(value) - 1] = '\0';
+    for (size_t i = 0; i < 2; ++i) {
+      char path[512];
+      int written = snprintf(path, sizeof(path),
+                             "%s/rocksdb_c_test-%" PRIu64 "-pcache-%zu",
+                             GetTempDir(), test_id, i);
+      CheckCondition(written > 0 && (size_t)written < sizeof(path));
+      rocksdb_create_dir_if_missing(cache_env, path, &cache_err);
+      CheckNoError(cache_err);
+      rocksdb_logger_t* logger =
+          rocksdb_logger_create(&cache_loggers[i], TestLoggerDestructor, NULL);
+      caches[i] = rocksdb_persistent_cache_create(
+          cache_env, path, cache_size_bytes, logger, 0, &cache_err);
+      rocksdb_logger_destroy(logger);
+      CheckNoError(cache_err);
+      CheckCondition(caches[i] != NULL);
+      tables[i] = rocksdb_block_based_options_create();
+      rocksdb_block_based_options_set_no_block_cache(tables[i], 1);
+      rocksdb_block_based_options_set_persistent_cache(tables[i], NULL);
+      rocksdb_block_based_options_set_persistent_cache(tables[i], caches[0]);
+    }
+    for (size_t i = 0; i < 3; ++i) {
+      db_options[i] = rocksdb_options_create();
+      rocksdb_options_set_create_if_missing(db_options[i], 1);
+      rocksdb_options_set_disable_auto_compactions(db_options[i], 1);
+      rocksdb_options_enable_statistics(db_options[i]);
+    }
+    // Snapshot the attached cache, then clear the source table options.
+    rocksdb_options_set_block_based_table_factory(db_options[0], tables[0]);
+    rocksdb_block_based_options_set_persistent_cache(tables[0], NULL);
+    rocksdb_options_set_block_based_table_factory(db_options[1], tables[0]);
+    // Replace a shared cache without invalidating the earlier factory snapshot.
+    rocksdb_block_based_options_set_persistent_cache(tables[1], caches[1]);
+    rocksdb_options_set_block_based_table_factory(db_options[2], tables[1]);
+    for (size_t i = 0; i < 2; ++i) {
+      rocksdb_block_based_options_destroy(tables[i]);
+      rocksdb_persistent_cache_destroy(caches[i]);
+      CheckCondition(cache_loggers[i].destructor_called == 0);
+    }
+    // Factories must retain the caches after all caller handles are destroyed.
+    for (size_t i = 0; i < 3; ++i) {
+      char path[512];
+      int written = snprintf(path, sizeof(path),
+                             "%s/rocksdb_c_test-%" PRIu64 "-pcache-db-%zu",
+                             GetTempDir(), test_id, i);
+      CheckCondition(written > 0 && (size_t)written < sizeof(path));
+      rocksdb_t* cache_db = rocksdb_open(db_options[i], path, &cache_err);
+      CheckNoError(cache_err);
+      rocksdb_writeoptions_t* write_options = rocksdb_writeoptions_create();
+      rocksdb_readoptions_t* read_options = rocksdb_readoptions_create();
+      rocksdb_flushoptions_t* flush_options = rocksdb_flushoptions_create();
+      rocksdb_flushoptions_set_wait(flush_options, 1);
+      rocksdb_put(cache_db, write_options, "key", 3, value, sizeof(value) - 1,
+                  &cache_err);
+      CheckNoError(cache_err);
+      rocksdb_flush(cache_db, flush_options, &cache_err);
+      CheckNoError(cache_err);
+      rocksdb_close(cache_db);
+      cache_db = rocksdb_open(db_options[i], path, &cache_err);
+      CheckNoError(cache_err);
+      CheckGet(cache_db, read_options, "key", value);
+      char* stats = rocksdb_options_statistics_get_string(db_options[i]);
+      CheckCondition(stats != NULL);
+      const char* prefix = "rocksdb.persistent.cache.miss COUNT : ";
+      const char* misses = strstr(stats, prefix);
+      CheckCondition(misses != NULL);
+      misses += strlen(prefix);
+      char* end = NULL;
+      unsigned long long count = strtoull(misses, &end, 10);
+      CheckCondition(end != misses);
+      CheckCondition(i == 1 ? count == 0 : count > 0);
+      rocksdb_free(stats);
+      rocksdb_readoptions_destroy(read_options);
+      rocksdb_writeoptions_destroy(write_options);
+      rocksdb_flushoptions_destroy(flush_options);
+      rocksdb_close(cache_db);
+      rocksdb_destroy_db(db_options[i], path, &cache_err);
+      CheckNoError(cache_err);
+      rocksdb_options_destroy(db_options[i]);
+      // Clearing and replacement must release the old references, rather than
+      // silently retaining the original cache in later factories.
+      CheckCondition(cache_loggers[0].destructor_called == 1);
+      CheckCondition(cache_loggers[1].destructor_called == (i == 2 ? 1 : 0));
+    }
+    rocksdb_env_destroy(cache_env);
+  }
+
+  StartPhase("ttl_db_wrappers");
+  {
+    char ttl_path[200];
+    snprintf(ttl_path, sizeof(ttl_path), "%s/rocksdb_c_test-%d-ttl",
+             GetTempDir(), (int)geteuid());
+    rocksdb_options_t* ttl_options = rocksdb_options_create();
+    rocksdb_options_set_create_if_missing(ttl_options, 1);
+    char* ttl_err = NULL;
+    rocksdb_ttl_t* ttl_db =
+        rocksdb_ttl_open(ttl_options, ttl_path, 5, 0, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_options_t* ttl_cf_options = rocksdb_options_create();
+    rocksdb_column_family_handle_t* ttl_handle =
+        rocksdb_ttl_create_column_family(ttl_db, ttl_cf_options, "ttl_cf",
+                                         strlen("ttl_cf"), 5, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_t* ttl_base = rocksdb_ttl_get_base_db(ttl_db);
+    CheckCondition(ttl_base != NULL);
+    rocksdb_drop_column_family(ttl_base, ttl_handle, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_close(ttl_base);
+    rocksdb_column_family_handle_destroy(ttl_handle);
+    rocksdb_ttl_close(ttl_db);
+    rocksdb_destroy_db(ttl_options, ttl_path, &ttl_err);
+    CheckNoError(ttl_err);
+
+    snprintf(ttl_path, sizeof(ttl_path), "%s/rocksdb_c_test-%d-ttl-base",
+             GetTempDir(), (int)geteuid());
+    rocksdb_t* ttl_base_db =
+        rocksdb_open_with_ttl(ttl_options, ttl_path, 5, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_column_family_handle_t* ttl_base_handle =
+        rocksdb_create_column_family_with_ttl(ttl_base_db, ttl_cf_options,
+                                              "ttl_base_cf", 5, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_column_family_handle_t* duplicate_ttl_base_handle =
+        rocksdb_create_column_family_with_ttl(ttl_base_db, ttl_cf_options,
+                                              "ttl_base_cf", 5, &ttl_err);
+    CheckCondition(duplicate_ttl_base_handle == NULL);
+    CheckCondition(ttl_err != NULL);
+    Free(&ttl_err);
+    rocksdb_drop_column_family(ttl_base_db, ttl_base_handle, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_column_family_handle_destroy(ttl_base_handle);
+    rocksdb_close(ttl_base_db);
+    rocksdb_destroy_db(ttl_options, ttl_path, &ttl_err);
+    CheckNoError(ttl_err);
+
+    snprintf(ttl_path, sizeof(ttl_path), "%s/rocksdb_c_test-%d-ttl-wrapper",
+             GetTempDir(), (int)geteuid());
+    ttl_db = rocksdb_ttl_open(ttl_options, ttl_path, 5, 0, &ttl_err);
+    CheckNoError(ttl_err);
+    ttl_handle = rocksdb_ttl_create_column_family(
+        ttl_db, ttl_cf_options, "ttl_cf", strlen("ttl_cf"), 5, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_column_family_handle_t* duplicate_ttl_handle =
+        rocksdb_ttl_create_column_family(ttl_db, ttl_cf_options, "ttl_cf",
+                                         strlen("ttl_cf"), 5, &ttl_err);
+    CheckCondition(duplicate_ttl_handle == NULL);
+    CheckCondition(ttl_err != NULL);
+    Free(&ttl_err);
+    ttl_base = rocksdb_ttl_get_base_db(ttl_db);
+    CheckCondition(ttl_base != NULL);
+    rocksdb_drop_column_family(ttl_base, ttl_handle, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_close(ttl_base);
+    rocksdb_column_family_handle_destroy(ttl_handle);
+    rocksdb_ttl_close(ttl_db);
+    rocksdb_destroy_db(ttl_options, ttl_path, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_options_destroy(ttl_cf_options);
+    rocksdb_options_destroy(ttl_options);
+
+    char binary_ttl_path[200];
+    snprintf(binary_ttl_path, sizeof(binary_ttl_path),
+             "%s/rocksdb_c_test-%d-binary-ttl", GetTempDir(), (int)geteuid());
+    const char binary_ttl_name[] = {'t', '\0', 't', 'l'};
+    const char* binary_ttl_names[] = {"default", binary_ttl_name};
+    const size_t binary_ttl_lengths[] = {strlen("default"),
+                                         sizeof(binary_ttl_name)};
+    rocksdb_options_t* binary_ttl_options = rocksdb_options_create();
+    rocksdb_options_set_create_if_missing(binary_ttl_options, 1);
+    rocksdb_options_set_create_missing_column_families(binary_ttl_options, 1);
+    const int binary_ttls[] = {5, 5};
+    rocksdb_column_family_handle_t* binary_ttl_handles[2];
+    ttl_db = rocksdb_ttl_open_column_families(
+        binary_ttl_options, binary_ttl_path, 2, binary_ttl_names,
+        binary_ttl_lengths,
+        (rocksdb_options_t* const[]){binary_ttl_options, binary_ttl_options},
+        binary_ttls, binary_ttl_handles, 0, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_column_family_handle_destroy(binary_ttl_handles[0]);
+    rocksdb_column_family_handle_destroy(binary_ttl_handles[1]);
+    rocksdb_ttl_close(ttl_db);
+    rocksdb_destroy_db(binary_ttl_options, binary_ttl_path, &ttl_err);
+    CheckNoError(ttl_err);
+    rocksdb_options_destroy(binary_ttl_options);
+  }
+
+  StartPhase("column_family_binary_names");
+  {
+    char binary_cf_name[] = {'c', '\0', 'f'};
+    char binary_cf_path[200];
+    snprintf(binary_cf_path, sizeof(binary_cf_path),
+             "%s/rocksdb_c_test-%d-binary-cf", GetTempDir(), (int)geteuid());
+    rocksdb_options_t* binary_cf_options = rocksdb_options_create();
+    rocksdb_options_set_create_if_missing(binary_cf_options, 1);
+    char* binary_cf_err = NULL;
+    rocksdb_t* binary_cf_db =
+        rocksdb_open(binary_cf_options, binary_cf_path, &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    rocksdb_column_family_handle_t* binary_cf_handle =
+        rocksdb_create_column_family_with_length(
+            binary_cf_db, binary_cf_options, binary_cf_name,
+            sizeof(binary_cf_name), &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    rocksdb_column_family_handle_destroy(binary_cf_handle);
+    rocksdb_close(binary_cf_db);
+
+    const char* binary_cf_open_names[] = {"default", binary_cf_name};
+    const size_t binary_cf_open_name_lengths[] = {strlen("default"),
+                                                  sizeof(binary_cf_name)};
+    const rocksdb_options_t* binary_cf_open_options[] = {binary_cf_options,
+                                                         binary_cf_options};
+    rocksdb_column_family_handle_t* binary_cf_open_handles[2];
+    binary_cf_db = rocksdb_open_column_families_with_lengths(
+        binary_cf_options, binary_cf_path, 2, binary_cf_open_names,
+        binary_cf_open_name_lengths, binary_cf_open_options,
+        binary_cf_open_handles, &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[0]);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[1]);
+    rocksdb_close(binary_cf_db);
+
+    rocksdb_transactiondb_options_t* binary_txn_options =
+        rocksdb_transactiondb_options_create();
+    rocksdb_transactiondb_t* binary_txn_db =
+        rocksdb_transactiondb_open_column_families_with_lengths(
+            binary_cf_options, binary_txn_options, binary_cf_path, 2,
+            binary_cf_open_names, binary_cf_open_name_lengths,
+            binary_cf_open_options, binary_cf_open_handles, &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[0]);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[1]);
+    rocksdb_transactiondb_close(binary_txn_db);
+    rocksdb_transactiondb_options_destroy(binary_txn_options);
+
+    rocksdb_optimistictransactiondb_t* binary_otxn_db =
+        rocksdb_optimistictransactiondb_open_column_families_with_lengths(
+            binary_cf_options, binary_cf_path, 2, binary_cf_open_names,
+            binary_cf_open_name_lengths, binary_cf_open_options,
+            binary_cf_open_handles, &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[0]);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[1]);
+    rocksdb_optimistictransactiondb_close(binary_otxn_db);
+
+    binary_cf_db = rocksdb_open_for_read_only_column_families_with_lengths(
+        binary_cf_options, binary_cf_path, 2, binary_cf_open_names,
+        binary_cf_open_name_lengths, binary_cf_open_options,
+        binary_cf_open_handles, 0, &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[0]);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[1]);
+    rocksdb_close(binary_cf_db);
+
+    char binary_cf_secondary_path[200];
+    snprintf(binary_cf_secondary_path, sizeof(binary_cf_secondary_path),
+             "%s/rocksdb_c_test-%d-binary-cf-secondary", GetTempDir(),
+             (int)geteuid());
+    binary_cf_db = rocksdb_open_as_secondary_column_families_with_lengths(
+        binary_cf_options, binary_cf_path, binary_cf_secondary_path, 2,
+        binary_cf_open_names, binary_cf_open_name_lengths,
+        binary_cf_open_options, binary_cf_open_handles, &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[0]);
+    rocksdb_column_family_handle_destroy(binary_cf_open_handles[1]);
+    rocksdb_close(binary_cf_db);
+
+    size_t binary_cf_count = 0;
+    size_t* binary_cf_name_lengths = NULL;
+    char** binary_cf_names = rocksdb_list_column_families_with_lengths(
+        binary_cf_options, binary_cf_path, &binary_cf_count,
+        &binary_cf_name_lengths, &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    CheckCondition(binary_cf_count == 2);
+    CheckCondition(binary_cf_name_lengths[1] == sizeof(binary_cf_name));
+    CheckCondition(memcmp(binary_cf_names[1], binary_cf_name,
+                          sizeof(binary_cf_name)) == 0);
+    rocksdb_list_column_families_with_lengths_destroy(
+        binary_cf_names, binary_cf_name_lengths, binary_cf_count);
+    rocksdb_destroy_db(binary_cf_options, binary_cf_path, &binary_cf_err);
+    CheckNoError(binary_cf_err);
+    rocksdb_options_destroy(binary_cf_options);
+  }
+
+  StartPhase("pause_and_continue_all_background_work");
+  rocksdb_pause_background_work(db);
+  rocksdb_continue_background_work(db);
 
   StartPhase("create_column_family_error_returns_null");
   {
@@ -7294,6 +9737,23 @@ int main(int argc, char** argv) {
 
   StartPhase("cancel_all_background_work");
   rocksdb_cancel_all_background_work(db, 1);
+
+  StartPhase("legacy_removed_options");
+  {
+    rocksdb_options_t* legacy_options = rocksdb_options_create();
+    CheckCondition(rocksdb_options_get_skip_checking_sst_file_sizes_on_db_open(
+                       legacy_options) == 0);
+    rocksdb_options_set_skip_checking_sst_file_sizes_on_db_open(legacy_options,
+                                                                1);
+    CheckCondition(rocksdb_options_get_skip_checking_sst_file_sizes_on_db_open(
+                       legacy_options) == 1);
+    rocksdb_readoptions_set_managed(roptions, 1);
+    CheckCondition(rocksdb_max_mem_compaction_level(db) == 0);
+    rocksdb_options_destroy(legacy_options);
+  }
+
+  StartPhase("table_range_wrappers");
+  TestTableRangeWrappers();
 
   StartPhase("generated_option_roundtrips");
   rocksdb_run_generated_roundtrip_tests();

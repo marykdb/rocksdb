@@ -295,6 +295,36 @@ static void rocksdb_roundtrip_test_rocksdb_compaction_options(void) {
   rocksdb_compaction_options_destroy(obj);
 }
 
+static void rocksdb_roundtrip_test_rocksdb_compactionoptions_fifo(void) {
+  rocksdb_compactionoptions_fifo_t* obj =
+      rocksdb_compactionoptions_fifo_create();
+  rocksdb_compactionoptions_fifo_set_max_data_files_size(obj, 1);
+  CheckCondition(rocksdb_compactionoptions_fifo_get_max_data_files_size(obj) ==
+                 1);
+  rocksdb_compactionoptions_fifo_set_max_data_files_size(obj, 0);
+  CheckCondition(rocksdb_compactionoptions_fifo_get_max_data_files_size(obj) ==
+                 0);
+  rocksdb_compactionoptions_fifo_set_use_kv_ratio_compaction(obj, 1);
+  CheckCondition(
+      rocksdb_compactionoptions_fifo_get_use_kv_ratio_compaction(obj) == 1);
+  rocksdb_compactionoptions_fifo_set_use_kv_ratio_compaction(obj, 0);
+  CheckCondition(
+      rocksdb_compactionoptions_fifo_get_use_kv_ratio_compaction(obj) == 0);
+  rocksdb_compactionoptions_fifo_destroy(obj);
+}
+
+static void rocksdb_roundtrip_test_rocksdb_compactionoptions_universal(void) {
+  rocksdb_compactionoptions_universal_t* obj =
+      rocksdb_compactionoptions_universal_create();
+  rocksdb_compactionoptions_universal_set_allow_trivial_move(obj, 1);
+  CheckCondition(
+      rocksdb_compactionoptions_universal_get_allow_trivial_move(obj) == 1);
+  rocksdb_compactionoptions_universal_set_allow_trivial_move(obj, 0);
+  CheckCondition(
+      rocksdb_compactionoptions_universal_get_allow_trivial_move(obj) == 0);
+  rocksdb_compactionoptions_universal_destroy(obj);
+}
+
 static void rocksdb_roundtrip_test_rocksdb_compactoptions(void) {
   rocksdb_compactoptions_t* obj = rocksdb_compactoptions_create();
   rocksdb_compactoptions_set_blob_garbage_collection_age_cutoff(obj, 1);
@@ -340,12 +370,6 @@ static void rocksdb_roundtrip_test_rocksdb_create_backup_options(void) {
   CheckCondition(
       rocksdb_create_backup_options_get_decrease_background_thread_cpu_priority(
           obj) == 0);
-  rocksdb_create_backup_options_set_flush_before_backup(obj, 1);
-  CheckCondition(rocksdb_create_backup_options_get_flush_before_backup(obj) ==
-                 1);
-  rocksdb_create_backup_options_set_flush_before_backup(obj, 0);
-  CheckCondition(rocksdb_create_backup_options_get_flush_before_backup(obj) ==
-                 0);
   rocksdb_create_backup_options_destroy(obj);
 }
 
@@ -453,10 +477,6 @@ static void rocksdb_roundtrip_test_rocksdb_fifo_compaction_options(void) {
 
 static void rocksdb_roundtrip_test_rocksdb_flushoptions(void) {
   rocksdb_flushoptions_t* obj = rocksdb_flushoptions_create();
-  rocksdb_flushoptions_set_allow_write_stall(obj, 1);
-  CheckCondition(rocksdb_flushoptions_get_allow_write_stall(obj) == 1);
-  rocksdb_flushoptions_set_allow_write_stall(obj, 0);
-  CheckCondition(rocksdb_flushoptions_get_allow_write_stall(obj) == 0);
   rocksdb_flushoptions_set_force_atomic_flush(obj, 1);
   CheckCondition(rocksdb_flushoptions_get_force_atomic_flush(obj) == 1);
   rocksdb_flushoptions_set_force_atomic_flush(obj, 0);
@@ -1169,24 +1189,10 @@ static void rocksdb_roundtrip_test_rocksdb_transaction_options(void) {
   rocksdb_transaction_options_set_commit_bypass_memtable(obj, 0);
   CheckCondition(rocksdb_transaction_options_get_commit_bypass_memtable(obj) ==
                  0);
-  rocksdb_transaction_options_set_deadlock_detect(obj, 1);
-  CheckCondition(rocksdb_transaction_options_get_deadlock_detect(obj) == 1);
-  rocksdb_transaction_options_set_deadlock_detect(obj, 0);
-  CheckCondition(rocksdb_transaction_options_get_deadlock_detect(obj) == 0);
-  rocksdb_transaction_options_set_deadlock_detect_depth(obj, 1);
-  CheckCondition(rocksdb_transaction_options_get_deadlock_detect_depth(obj) ==
-                 1);
-  rocksdb_transaction_options_set_deadlock_detect_depth(obj, 0);
-  CheckCondition(rocksdb_transaction_options_get_deadlock_detect_depth(obj) ==
-                 0);
   rocksdb_transaction_options_set_deadlock_timeout_us(obj, 1);
   CheckCondition(rocksdb_transaction_options_get_deadlock_timeout_us(obj) == 1);
   rocksdb_transaction_options_set_deadlock_timeout_us(obj, 0);
   CheckCondition(rocksdb_transaction_options_get_deadlock_timeout_us(obj) == 0);
-  rocksdb_transaction_options_set_expiration(obj, 1);
-  CheckCondition(rocksdb_transaction_options_get_expiration(obj) == 1);
-  rocksdb_transaction_options_set_expiration(obj, 0);
-  CheckCondition(rocksdb_transaction_options_get_expiration(obj) == 0);
   rocksdb_transaction_options_set_large_txn_commit_optimize_byte_threshold(obj,
                                                                            1);
   CheckCondition(
@@ -1205,26 +1211,12 @@ static void rocksdb_roundtrip_test_rocksdb_transaction_options(void) {
   CheckCondition(
       rocksdb_transaction_options_get_large_txn_commit_optimize_threshold(
           obj) == 0);
-  rocksdb_transaction_options_set_lock_timeout(obj, 1);
-  CheckCondition(rocksdb_transaction_options_get_lock_timeout(obj) == 1);
-  rocksdb_transaction_options_set_lock_timeout(obj, 0);
-  CheckCondition(rocksdb_transaction_options_get_lock_timeout(obj) == 0);
-  rocksdb_transaction_options_set_max_write_batch_size(obj, 1);
-  CheckCondition(rocksdb_transaction_options_get_max_write_batch_size(obj) ==
-                 1);
-  rocksdb_transaction_options_set_max_write_batch_size(obj, 0);
-  CheckCondition(rocksdb_transaction_options_get_max_write_batch_size(obj) ==
-                 0);
   rocksdb_transaction_options_set_skip_concurrency_control(obj, 1);
   CheckCondition(
       rocksdb_transaction_options_get_skip_concurrency_control(obj) == 1);
   rocksdb_transaction_options_set_skip_concurrency_control(obj, 0);
   CheckCondition(
       rocksdb_transaction_options_get_skip_concurrency_control(obj) == 0);
-  rocksdb_transaction_options_set_skip_prepare(obj, 1);
-  CheckCondition(rocksdb_transaction_options_get_skip_prepare(obj) == 1);
-  rocksdb_transaction_options_set_skip_prepare(obj, 0);
-  CheckCondition(rocksdb_transaction_options_get_skip_prepare(obj) == 0);
   rocksdb_transaction_options_set_use_only_the_last_commit_time_batch_for_recovery(
       obj, 1);
   CheckCondition(
@@ -1254,12 +1246,6 @@ static void rocksdb_roundtrip_test_rocksdb_transaction_options(void) {
 
 static void rocksdb_roundtrip_test_rocksdb_transactiondb_options(void) {
   rocksdb_transactiondb_options_t* obj = rocksdb_transactiondb_options_create();
-  rocksdb_transactiondb_options_set_default_lock_timeout(obj, 1);
-  CheckCondition(rocksdb_transactiondb_options_get_default_lock_timeout(obj) ==
-                 1);
-  rocksdb_transactiondb_options_set_default_lock_timeout(obj, 0);
-  CheckCondition(rocksdb_transactiondb_options_get_default_lock_timeout(obj) ==
-                 0);
   rocksdb_transactiondb_options_set_default_write_batch_flush_threshold(obj, 1);
   CheckCondition(
       rocksdb_transactiondb_options_get_default_write_batch_flush_threshold(
@@ -1278,14 +1264,6 @@ static void rocksdb_roundtrip_test_rocksdb_transactiondb_options(void) {
   CheckCondition(rocksdb_transactiondb_options_get_max_num_deadlocks(obj) == 1);
   rocksdb_transactiondb_options_set_max_num_deadlocks(obj, 0);
   CheckCondition(rocksdb_transactiondb_options_get_max_num_deadlocks(obj) == 0);
-  rocksdb_transactiondb_options_set_max_num_locks(obj, 1);
-  CheckCondition(rocksdb_transactiondb_options_get_max_num_locks(obj) == 1);
-  rocksdb_transactiondb_options_set_max_num_locks(obj, 0);
-  CheckCondition(rocksdb_transactiondb_options_get_max_num_locks(obj) == 0);
-  rocksdb_transactiondb_options_set_num_stripes(obj, 1);
-  CheckCondition(rocksdb_transactiondb_options_get_num_stripes(obj) == 1);
-  rocksdb_transactiondb_options_set_num_stripes(obj, 0);
-  CheckCondition(rocksdb_transactiondb_options_get_num_stripes(obj) == 0);
   rocksdb_transactiondb_options_set_rollback_merge_operands(obj, 1);
   CheckCondition(
       rocksdb_transactiondb_options_get_rollback_merge_operands(obj) == 1);
@@ -1298,12 +1276,6 @@ static void rocksdb_roundtrip_test_rocksdb_transactiondb_options(void) {
   rocksdb_transactiondb_options_set_skip_concurrency_control(obj, 0);
   CheckCondition(
       rocksdb_transactiondb_options_get_skip_concurrency_control(obj) == 0);
-  rocksdb_transactiondb_options_set_transaction_lock_timeout(obj, 1);
-  CheckCondition(
-      rocksdb_transactiondb_options_get_transaction_lock_timeout(obj) == 1);
-  rocksdb_transactiondb_options_set_transaction_lock_timeout(obj, 0);
-  CheckCondition(
-      rocksdb_transactiondb_options_get_transaction_lock_timeout(obj) == 0);
   rocksdb_transactiondb_options_set_txn_commit_bypass_memtable_threshold(obj,
                                                                          1);
   CheckCondition(
@@ -1320,10 +1292,6 @@ static void rocksdb_roundtrip_test_rocksdb_transactiondb_options(void) {
   rocksdb_transactiondb_options_set_use_per_key_point_lock_mgr(obj, 0);
   CheckCondition(
       rocksdb_transactiondb_options_get_use_per_key_point_lock_mgr(obj) == 0);
-  rocksdb_transactiondb_options_set_write_policy(obj, 1);
-  CheckCondition(rocksdb_transactiondb_options_get_write_policy(obj) == 1);
-  rocksdb_transactiondb_options_set_write_policy(obj, 0);
-  CheckCondition(rocksdb_transactiondb_options_get_write_policy(obj) == 0);
   rocksdb_transactiondb_options_destroy(obj);
 }
 
@@ -1414,6 +1382,8 @@ static void rocksdb_run_generated_roundtrip_tests(void) {
   rocksdb_roundtrip_test_rocksdb_block_cache_trace_writer_options();
   rocksdb_roundtrip_test_rocksdb_column_family_metadata_options();
   rocksdb_roundtrip_test_rocksdb_compaction_options();
+  rocksdb_roundtrip_test_rocksdb_compactionoptions_fifo();
+  rocksdb_roundtrip_test_rocksdb_compactionoptions_universal();
   rocksdb_roundtrip_test_rocksdb_compactoptions();
   rocksdb_roundtrip_test_rocksdb_create_backup_options();
   rocksdb_roundtrip_test_rocksdb_cuckoo_options();

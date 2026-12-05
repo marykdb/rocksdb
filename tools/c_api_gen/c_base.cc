@@ -284,7 +284,8 @@ using CTableFilter = std::function<bool(const TableProperties&)>;
 // specific to statistics objects created by the C API.
 class CStatistics final : public ROCKSDB_NAMESPACE::StatisticsImpl {
  public:
-  CStatistics() : StatisticsImpl(nullptr) {}
+  explicit CStatistics(std::shared_ptr<ROCKSDB_NAMESPACE::Statistics> inner)
+      : StatisticsImpl(std::move(inner)) {}
 
   static const char* kClassName() { return "CStatistics"; }
   bool IsInstanceOf(const std::string& name) const override {
@@ -294,8 +295,9 @@ class CStatistics final : public ROCKSDB_NAMESPACE::StatisticsImpl {
   void SetHistograms(const uint32_t* types, size_t count) {
     std::shared_ptr<const std::vector<char>> filter;
     if (count != 0) {
-      auto mask = std::make_shared<std::vector<char>>(
-          ROCKSDB_NAMESPACE::HISTOGRAM_ENUM_MAX, 0);
+      std::shared_ptr<std::vector<char>> mask =
+          std::make_shared<std::vector<char>>(
+              ROCKSDB_NAMESPACE::HISTOGRAM_ENUM_MAX, 0);
       for (size_t i = 0; i < count; ++i) {
         if (types[i] < mask->size()) {
           (*mask)[types[i]] = 1;
@@ -318,6 +320,31 @@ class CStatistics final : public ROCKSDB_NAMESPACE::StatisticsImpl {
  private:
   std::shared_ptr<const std::vector<char>> histogram_filter_;
 };
+
+// Convert newly parsed built-in statistics before a DB can share the object.
+// Keep existing statistics objects and their accumulated metrics intact.
+static void AdaptParsedStatistics(
+    DBOptions& options, const ROCKSDB_NAMESPACE::Statistics* original) {
+  std::shared_ptr<ROCKSDB_NAMESPACE::Statistics>& statistics =
+      options.statistics;
+  if (!statistics || statistics.get() == original ||
+      statistics->IsInstanceOf(CStatistics::kClassName()) ||
+      std::strcmp(statistics->Name(),
+                  ROCKSDB_NAMESPACE::StatisticsImpl::kClassName()) != 0) {
+    return;
+  }
+
+  const auto* inner =
+      statistics->GetOptions<std::shared_ptr<ROCKSDB_NAMESPACE::Statistics>>(
+          "StatisticsOptions");
+  if (inner == nullptr) {
+    return;
+  }
+  std::shared_ptr<CStatistics> replacement =
+      std::make_shared<CStatistics>(*inner);
+  replacement->set_stats_level(statistics->get_stats_level());
+  statistics = std::move(replacement);
+}
 
 extern "C" {
 
@@ -4868,6 +4895,7 @@ void rocksdb_load_latest_options(
   Status s = LoadLatestOptions(config_opts, std::string(db_path), &db_opt,
                                &cf_descs, &cache->rep);
   if (s.ok()) {
+    AdaptParsedStatistics(db_opt, nullptr);
     char** cf_names = (char**)malloc(cf_descs.size() * sizeof(char*));
     rocksdb_options_t** cf_options = (rocksdb_options_t**)malloc(
         cf_descs.size() * sizeof(rocksdb_options_t*));
@@ -5947,7 +5975,7 @@ void rocksdb_options_set_sst_file_manager(rocksdb_options_t* opt,
 }
 
 void rocksdb_options_enable_statistics(rocksdb_options_t* opt) {
-  opt->rep.statistics = std::make_shared<CStatistics>();
+  opt->rep.statistics = std::make_shared<CStatistics>(nullptr);
 }
 
 void rocksdb_options_set_statistics_level(rocksdb_options_t* opt, int level) {
@@ -8237,9 +8265,13 @@ void rocksdb_get_options_from_string(const rocksdb_options_t* base_options,
                                      const char* opts_str,
                                      rocksdb_options_t* new_options,
                                      char** errptr) {
-  SaveError(errptr,
-            GetOptionsFromString(base_options->rep, std::string(opts_str),
-                                 &new_options->rep));
+  const std::shared_ptr<ROCKSDB_NAMESPACE::Statistics> original =
+      base_options->rep.statistics;
+  Status status = GetOptionsFromString(base_options->rep, std::string(opts_str),
+                                       &new_options->rep);
+  if (!SaveError(errptr, status)) {
+    AdaptParsedStatistics(new_options->rep, original.get());
+  }
 }
 
 void rocksdb_delete_file_in_range(rocksdb_t* db, const char* start_key,
@@ -10921,7 +10953,11 @@ static bool BuildLoadedCfOptions(const ConfigOptions& config_options,
       from_file
           ? LoadOptionsFromFile(config_options, location, db_opts, cf_descs)
           : LoadLatestOptions(config_options, location, db_opts, cf_descs);
-  return !SaveError(errptr, s);
+  if (SaveError(errptr, s)) {
+    return false;
+  }
+  AdaptParsedStatistics(*db_opts, nullptr);
+  return true;
 }
 
 static void PopulateLoadedCfOptions(

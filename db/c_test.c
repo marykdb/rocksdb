@@ -8346,7 +8346,9 @@ int main(int argc, char** argv) {
     rocksdb_destroy_db(options, dbname, &err);
     CheckNoError(err);
 
-    rocksdb_options_enable_statistics(options);
+    rocksdb_get_options_from_string(options, "statistics=BasicStatistics",
+                                     options, &err);
+    CheckNoError(err);
     rocksdb_options_set_statistics_level(options, rocksdb_statistics_level_all);
 
     db = rocksdb_open(options, dbname, &err);

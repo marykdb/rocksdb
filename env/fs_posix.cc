@@ -810,6 +810,13 @@ class PosixFileSystem : public FileSystem {
                                           ? "No cross FS links allowed"
                                           : "Links not supported by FS");
       }
+#if defined(OS_ANDROID)
+      // Android app sandboxes can deny hard links even within one filesystem.
+      // Let checkpoint and SST operations use their existing copy fallback.
+      if (errno == EACCES || errno == EPERM) {
+        return IOStatus::NotSupported("Hard links are restricted on Android");
+      }
+#endif
       return IOError("while link file to " + target, src, errno);
     }
     return IOStatus::OK();

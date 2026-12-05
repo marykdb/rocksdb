@@ -2479,11 +2479,15 @@ static void TestAdditionalNativeViews(void) {
   CheckCondition(snapshots == 1);
   rocksdb_writebatch_wi_t* indexed = rocksdb_writebatch_wi_create(0, 1);
   rocksdb_iterator_t* iterator = rocksdb_writebatch_wi_create_iterator_with_base(indexed, iterators[0]);
+  rocksdb_iter_get_error(iterators[1], &err);
+  CheckNoError(err);
   rocksdb_iter_destroy(iterators[1]);
   CheckCondition(rocksdb_property_int(view, "rocksdb.num-snapshots", &snapshots) == 0);
   CheckCondition(snapshots == 1);
   rocksdb_iter_seek_to_first(iterator);
   CheckIter(iterator, "key", "value");
+  rocksdb_iter_get_error(iterator, &err);
+  CheckNoError(err);
   rocksdb_iter_destroy(iterator);
   rocksdb_writebatch_wi_destroy(indexed);
   CheckCondition(rocksdb_property_int(view, "rocksdb.num-snapshots", &snapshots) == 0);
@@ -2509,6 +2513,8 @@ static void TestAdditionalNativeViews(void) {
     CheckIter(iterator, "next", "other");
     rocksdb_iter_prev(iterator);
     CheckIter(iterator, "key", "value");
+    rocksdb_iter_get_error(iterator, &err);
+    CheckNoError(err);
     rocksdb_iter_destroy(iterator);
     rocksdb_writebatch_wi_destroy(indexed);
   }

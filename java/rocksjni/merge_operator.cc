@@ -44,12 +44,41 @@ jlong Java_org_rocksdb_StringAppendOperator_newSharedStringAppendOperator__C(
 
 jlong Java_org_rocksdb_StringAppendOperator_newSharedStringAppendOperator__Ljava_lang_String_2(
     JNIEnv* env, jclass /*jclass*/, jstring jdelim) {
+#if defined(__ANDROID__)
+  // ART can encode a surrogate pair as four bytes in GetStringUTFChars.
+  // Encode the UTF-16 code units separately to match desktop JNI's delimiter.
+  auto release_chars = [env, jdelim](const jchar* chars) {
+    env->ReleaseStringChars(jdelim, chars);
+  };
+  std::unique_ptr<const jchar[], decltype(release_chars)> chars(
+      env->GetStringChars(jdelim, nullptr), release_chars);
+  if (!chars || env->ExceptionCheck()) {
+    return 0;
+  }
+  const jsize length = env->GetStringLength(jdelim);
+  std::string delim;
+  delim.reserve(length);
+  for (jsize i = 0; i < length; ++i) {
+    const jchar code_unit = chars[i];
+    if (code_unit != 0 && code_unit <= 0x7f) {
+      delim.push_back(static_cast<char>(code_unit));
+    } else if (code_unit <= 0x7ff) {
+      delim.push_back(static_cast<char>(0xc0 | (code_unit >> 6)));
+      delim.push_back(static_cast<char>(0x80 | (code_unit & 0x3f)));
+    } else {
+      delim.push_back(static_cast<char>(0xe0 | (code_unit >> 12)));
+      delim.push_back(static_cast<char>(0x80 | ((code_unit >> 6) & 0x3f)));
+      delim.push_back(static_cast<char>(0x80 | (code_unit & 0x3f)));
+    }
+  }
+#else
   jboolean has_exception = JNI_FALSE;
   auto delim =
       ROCKSDB_NAMESPACE::JniUtil::copyStdString(env, jdelim, &has_exception);
   if (has_exception == JNI_TRUE) {
     return 0;
   }
+#endif
   auto* sptr_string_append_op =
       new std::shared_ptr<ROCKSDB_NAMESPACE::MergeOperator>(
           ROCKSDB_NAMESPACE::MergeOperators::CreateStringAppendOperator(delim));

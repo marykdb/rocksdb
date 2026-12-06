@@ -878,6 +878,12 @@ extern ROCKSDB_LIBRARY_API int rocksdb_property_int(rocksdb_t* db,
                                                     const char* propname,
                                                     uint64_t* out_val);
 
+/* Aggregates an integer property across column families using RocksDB's
+ * property-specific rules. Returns 0 on success or -1 if unavailable.
+ * out_val is only written on success. */
+extern ROCKSDB_LIBRARY_API int rocksdb_property_int_aggregated(
+    rocksdb_t* db, const char* propname, uint64_t* out_val);
+
 /* returns 0 on success, -1 otherwise */
 extern ROCKSDB_LIBRARY_API int rocksdb_property_int_cf(
     rocksdb_t* db, rocksdb_column_family_handle_t* column_family,
@@ -3718,6 +3724,15 @@ extern ROCKSDB_LIBRARY_API rocksdb_compactoptions_t*
 rocksdb_compactoptions_create(void);
 extern ROCKSDB_LIBRARY_API void rocksdb_compactoptions_destroy(
     rocksdb_compactoptions_t*);
+/* Sets or resets the cancellation flag shared by manual range compactions
+ * using these options. The flag may be read or set from another thread during
+ * compaction. Keep the options alive until all such calls finish. A true flag
+ * remains set until explicitly reset. */
+extern ROCKSDB_LIBRARY_API void rocksdb_compactoptions_set_canceled(
+    rocksdb_compactoptions_t* options, unsigned char canceled);
+extern ROCKSDB_LIBRARY_API unsigned char rocksdb_compactoptions_get_canceled(
+    const rocksdb_compactoptions_t* options);
+
 extern ROCKSDB_LIBRARY_API void
 rocksdb_compactoptions_set_exclusive_manual_compaction(
     rocksdb_compactoptions_t*, unsigned char);
@@ -3933,6 +3948,37 @@ extern ROCKSDB_LIBRARY_API rocksdb_dbpath_t* rocksdb_dbpath_create(
 extern ROCKSDB_LIBRARY_API void rocksdb_dbpath_destroy(rocksdb_dbpath_t*);
 
 /* Env */
+
+typedef struct rocksdb_thread_list_t rocksdb_thread_list_t;
+
+/* A view of one entry in a thread list. The strings and operation properties
+ * are borrowed from the list. The type, operation, stage and state values use
+ * the numeric values in rocksdb::ThreadStatus. */
+typedef struct rocksdb_thread_status_t {
+  uint64_t thread_id;
+  int thread_type;
+  rocksdb_slice_t db_name;
+  rocksdb_slice_t cf_name;
+  int operation_type;
+  uint64_t operation_elapsed_micros;
+  int operation_stage;
+  const uint64_t* operation_properties;
+  size_t operation_property_count;
+  int state_type;
+} rocksdb_thread_status_t;
+
+/* Returns an owned snapshot, which can be empty, or NULL with an error.
+ * Release a successful result with rocksdb_thread_list_destroy. */
+extern ROCKSDB_LIBRARY_API rocksdb_thread_list_t* rocksdb_env_get_thread_list(
+    rocksdb_env_t* env, char** errptr);
+extern ROCKSDB_LIBRARY_API size_t
+rocksdb_thread_list_count(const rocksdb_thread_list_t* list);
+/* Returns 1 and fills out on success, or 0 if index is out of bounds. */
+extern ROCKSDB_LIBRARY_API unsigned char rocksdb_thread_list_get(
+    const rocksdb_thread_list_t* list, size_t index,
+    rocksdb_thread_status_t* out);
+extern ROCKSDB_LIBRARY_API void rocksdb_thread_list_destroy(
+    rocksdb_thread_list_t* list);
 
 extern ROCKSDB_LIBRARY_API rocksdb_env_t* rocksdb_create_default_env(void);
 extern ROCKSDB_LIBRARY_API rocksdb_env_t* rocksdb_create_mem_env(void);

@@ -9789,6 +9789,105 @@ int main(int argc, char** argv) {
   rocksdb_compact_range_checked(db, NULL, NULL, NULL, 0, NULL, 0, &err);
   CheckNoError(err);
 
+  StartPhase("manual_range_compaction_cancellation");
+  {
+    rocksdb_compactoptions_t* range_options = rocksdb_compactoptions_create();
+    CheckCondition(!rocksdb_compactoptions_get_canceled(range_options));
+    rocksdb_compactoptions_set_canceled(range_options, 1);
+    CheckCondition(rocksdb_compactoptions_get_canceled(range_options));
+    rocksdb_compact_range_checked(db, NULL, range_options, NULL, 0, NULL, 0,
+                                  &err);
+    CheckCondition(err != NULL);
+    CheckCondition(strstr(err, "Manual compaction paused") != NULL);
+    Free(&err);
+    // Cancellation belongs to these options, not the database.
+    rocksdb_compact_range_checked(db, NULL, NULL, NULL, 0, NULL, 0, &err);
+    CheckNoError(err);
+    rocksdb_compactoptions_set_canceled(range_options, 0);
+    CheckCondition(!rocksdb_compactoptions_get_canceled(range_options));
+    rocksdb_compact_range_checked(db, NULL, range_options, NULL, 0, NULL, 0,
+                                  &err);
+    CheckNoError(err);
+    rocksdb_compactoptions_destroy(range_options);
+  }
+
+  StartPhase("aggregated_properties_and_thread_status");
+  {
+    char maintenance_path[256];
+    snprintf(maintenance_path, sizeof(maintenance_path), "%s-maintenance",
+             dbname);
+    rocksdb_env_t* maintenance_env = rocksdb_create_default_env();
+    rocksdb_options_t* maintenance_options = rocksdb_options_create();
+    rocksdb_options_set_create_if_missing(maintenance_options, 1);
+    rocksdb_options_set_enable_thread_tracking(maintenance_options, 1);
+    rocksdb_options_set_env(maintenance_options, maintenance_env);
+    rocksdb_t* maintenance_db =
+        rocksdb_open(maintenance_options, maintenance_path, &err);
+    CheckNoError(err);
+
+    rocksdb_column_family_handle_t* family = rocksdb_create_column_family(
+        maintenance_db, maintenance_options, "second", &err);
+    CheckNoError(err);
+    rocksdb_put(maintenance_db, woptions, "a", 1, "v", 1, &err);
+    CheckNoError(err);
+    rocksdb_put_cf(maintenance_db, woptions, family, "b", 1, "v", 1, &err);
+    CheckNoError(err);
+    rocksdb_put_cf(maintenance_db, woptions, family, "c", 1, "v", 1, &err);
+    CheckNoError(err);
+
+    const char* property = "rocksdb.num-entries-active-mem-table";
+    uint64_t value = 0;
+    CheckCondition(rocksdb_property_int(maintenance_db, property, &value) == 0);
+    CheckCondition(value == 1);
+    CheckCondition(
+        rocksdb_property_int_aggregated(maintenance_db, property, &value) == 0);
+    CheckCondition(value == 3);
+    CheckCondition(rocksdb_property_int_aggregated(maintenance_db,
+                                                   "rocksdb.unknown-property",
+                                                   &value) == -1);
+    CheckCondition(value == 3);
+
+    rocksdb_flushoptions_t* flush_options = rocksdb_flushoptions_create();
+    rocksdb_flushoptions_set_wait(flush_options, 1);
+    rocksdb_flush(maintenance_db, flush_options, &err);
+    CheckNoError(err);
+    rocksdb_flushoptions_destroy(flush_options);
+
+    rocksdb_thread_list_t* threads =
+        rocksdb_env_get_thread_list(maintenance_env, &err);
+    // Some RocksDB builds disable thread tracking.
+    if (threads == NULL) {
+      CheckCondition(err != NULL);
+      CheckCondition(strncmp(err, "[3|", 3) == 0);
+      Free(&err);
+    } else {
+      CheckNoError(err);
+    }
+
+    rocksdb_column_family_handle_destroy(family);
+    rocksdb_close(maintenance_db);
+    rocksdb_destroy_db(maintenance_options, maintenance_path, &err);
+    CheckNoError(err);
+    rocksdb_options_destroy(maintenance_options);
+    rocksdb_env_destroy(maintenance_env);
+
+    // The snapshot and its borrowed views do not depend on the DB or env.
+    if (threads != NULL) {
+      size_t count = rocksdb_thread_list_count(threads);
+      CheckCondition(count > 0);
+      rocksdb_thread_status_t entry;
+      CheckCondition(!rocksdb_thread_list_get(threads, count, &entry));
+      for (size_t i = 0; i < count; ++i) {
+        CheckCondition(rocksdb_thread_list_get(threads, i, &entry));
+        CheckCondition(entry.db_name.data != NULL);
+        CheckCondition(entry.cf_name.data != NULL);
+        CheckCondition(entry.operation_properties != NULL);
+        CheckCondition(entry.operation_property_count > 0);
+      }
+      rocksdb_thread_list_destroy(threads);
+    }
+  }
+
   StartPhase("create_column_family_error_returns_null");
   {
     // Creating a column family with a name that already exists should fail

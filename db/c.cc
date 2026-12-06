@@ -55,6 +55,7 @@
 #include "rocksdb/status.h"
 #include "rocksdb/table.h"
 #include "rocksdb/table_properties.h"
+#include "rocksdb/thread_status.h"
 #include "rocksdb/trace_reader_writer.h"
 #include "rocksdb/universal_compaction.h"
 #include "rocksdb/user_defined_index.h"
@@ -752,6 +753,9 @@ struct rocksdb_compaction_options_t {
 struct rocksdb_compactoptions_t {
   CompactRangeOptions rep;
   Slice full_history_ts_low;
+  std::atomic<bool> canceled{false};
+
+  rocksdb_compactoptions_t() { rep.canceled = &canceled; }
 };
 struct rocksdb_block_based_table_options_t {
   BlockBasedTableOptions rep;
@@ -1357,6 +1361,10 @@ struct rocksdb_dbpath_t {
 struct rocksdb_env_t {
   Env* rep;
   bool is_default;
+};
+
+struct rocksdb_thread_list_t {
+  std::vector<ROCKSDB_NAMESPACE::ThreadStatus> rep;
 };
 
 struct rocksdb_slicetransform_t : public SliceTransform {
@@ -3777,6 +3785,16 @@ int rocksdb_property_int(rocksdb_t* db, const char* propname,
   } else {
     return -1;
   }
+}
+
+int rocksdb_property_int_aggregated(rocksdb_t* db, const char* propname,
+                                    uint64_t* out_val) {
+  uint64_t value = 0;
+  if (!db->rep->GetAggregatedIntProperty(Slice(propname), &value)) {
+    return -1;
+  }
+  *out_val = value;
+  return 0;
 }
 
 int rocksdb_property_int_cf(rocksdb_t* db,
@@ -8805,6 +8823,16 @@ unsigned char rocksdb_compactoptions_get_bottommost_level_compaction(
   return static_cast<unsigned char>(opt->rep.bottommost_level_compaction);
 }
 
+void rocksdb_compactoptions_set_canceled(rocksdb_compactoptions_t* options,
+                                         unsigned char canceled) {
+  options->canceled.store(canceled != 0, std::memory_order_release);
+}
+
+unsigned char rocksdb_compactoptions_get_canceled(
+    const rocksdb_compactoptions_t* options) {
+  return options->canceled.load(std::memory_order_acquire);
+}
+
 void rocksdb_compactoptions_set_exclusive_manual_compaction(
     rocksdb_compactoptions_t* opt, unsigned char v) {
   opt->rep.exclusive_manual_compaction = v;
@@ -9212,6 +9240,43 @@ rocksdb_dbpath_t* rocksdb_dbpath_create(const char* path,
 }
 
 void rocksdb_dbpath_destroy(rocksdb_dbpath_t* dbpath) { delete dbpath; }
+
+rocksdb_thread_list_t* rocksdb_env_get_thread_list(rocksdb_env_t* env,
+                                                   char** errptr) {
+  std::unique_ptr<rocksdb_thread_list_t> result(new rocksdb_thread_list_t);
+  const Status status = env->rep->GetThreadList(&result->rep);
+  if (!status.ok()) {
+    SaveOptionalError(errptr, status);
+    return nullptr;
+  }
+  return result.release();
+}
+
+size_t rocksdb_thread_list_count(const rocksdb_thread_list_t* list) {
+  return list->rep.size();
+}
+
+unsigned char rocksdb_thread_list_get(const rocksdb_thread_list_t* list,
+                                      size_t index,
+                                      rocksdb_thread_status_t* out) {
+  if (index >= list->rep.size()) {
+    return 0;
+  }
+  const ROCKSDB_NAMESPACE::ThreadStatus& thread = list->rep[index];
+  *out = {thread.thread_id,
+          thread.thread_type,
+          {thread.db_name.data(), thread.db_name.size()},
+          {thread.cf_name.data(), thread.cf_name.size()},
+          thread.operation_type,
+          thread.op_elapsed_micros,
+          thread.operation_stage,
+          thread.op_properties,
+          ROCKSDB_NAMESPACE::ThreadStatus::kNumOperationProperties,
+          thread.state_type};
+  return 1;
+}
+
+void rocksdb_thread_list_destroy(rocksdb_thread_list_t* list) { delete list; }
 
 rocksdb_env_t* rocksdb_create_default_env() {
   rocksdb_env_t* result = new rocksdb_env_t;

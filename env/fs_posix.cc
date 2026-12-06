@@ -805,12 +805,20 @@ class PosixFileSystem : public FileSystem {
                     const IOOptions& /*opts*/,
                     IODebugContext* /*dbg*/) override {
     if (link(src.c_str(), target.c_str()) != 0) {
-      if (errno == EXDEV || errno == ENOTSUP) {
-        return IOStatus::NotSupported(errno == EXDEV
+      const int error = errno;
+#if defined(__ANDROID__)
+      // Android app storage may disallow hard links even within a writable
+      // directory. Let callers use their existing copy-and-sync fallback.
+      if (error == EACCES || error == EPERM) {
+        return IOStatus::NotSupported("Hard links not allowed for this path");
+      }
+#endif
+      if (error == EXDEV || error == ENOTSUP) {
+        return IOStatus::NotSupported(error == EXDEV
                                           ? "No cross FS links allowed"
                                           : "Links not supported by FS");
       }
-      return IOError("while link file to " + target, src, errno);
+      return IOError("while link file to " + target, src, error);
     }
     return IOStatus::OK();
   }

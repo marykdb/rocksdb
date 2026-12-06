@@ -1703,6 +1703,36 @@ extern ROCKSDB_LIBRARY_API rocksdb_options_t* rocksdb_options_create(void);
 extern ROCKSDB_LIBRARY_API void rocksdb_options_destroy(rocksdb_options_t*);
 extern ROCKSDB_LIBRARY_API rocksdb_options_t* rocksdb_options_create_copy(
     rocksdb_options_t*);
+/* The new options own their settings. Externally owned resources must remain
+ * valid while the new options or a database opened with them use them. */
+extern ROCKSDB_LIBRARY_API rocksdb_options_t* rocksdb_options_create_combined(
+    const rocksdb_options_t* db, const rocksdb_options_t* cf);
+extern ROCKSDB_LIBRARY_API rocksdb_options_t* rocksdb_options_create_db_only(
+    const rocksdb_options_t* options);
+extern ROCKSDB_LIBRARY_API rocksdb_options_t* rocksdb_options_create_cf_only(
+    const rocksdb_options_t* options);
+
+/* The returned options are owned by the caller. The copy can contain borrowed
+ * resources from the database, so keep the database and those resources alive
+ * while using the options. Returns NULL and sets errptr on engine failure. */
+extern ROCKSDB_LIBRARY_API rocksdb_options_t*
+rocksdb_column_family_handle_get_options(
+    const rocksdb_column_family_handle_t* handle, char** errptr);
+
+extern ROCKSDB_LIBRARY_API void rocksdb_options_optimize_for_small_db(
+    rocksdb_options_t* options);
+extern ROCKSDB_LIBRARY_API void rocksdb_db_options_optimize_for_small_db(
+    rocksdb_options_t* options);
+extern ROCKSDB_LIBRARY_API void rocksdb_cf_options_optimize_for_small_db(
+    rocksdb_options_t* options);
+extern ROCKSDB_LIBRARY_API void rocksdb_cf_options_optimize_for_small_db_with_cache(
+    rocksdb_options_t* options, const rocksdb_cache_t* cache);
+
+extern ROCKSDB_LIBRARY_API void rocksdb_options_apply_old_defaults(
+    rocksdb_options_t* options, int major, int minor);
+extern ROCKSDB_LIBRARY_API void rocksdb_cf_options_apply_old_defaults(
+    rocksdb_options_t* options, int major, int minor);
+
 extern ROCKSDB_LIBRARY_API void rocksdb_options_increase_parallelism(
     rocksdb_options_t* opt, int total_threads);
 extern ROCKSDB_LIBRARY_API void rocksdb_options_optimize_for_point_lookup(
@@ -1761,6 +1791,31 @@ extern ROCKSDB_LIBRARY_API void rocksdb_options_set_db_paths(
     rocksdb_options_t*, const rocksdb_dbpath_t** path_values, size_t num_paths);
 extern ROCKSDB_LIBRARY_API void rocksdb_options_set_cf_paths(
     rocksdb_options_t*, const rocksdb_dbpath_t** path_values, size_t num_paths);
+/* Paths are borrowed until the options are modified or destroyed. The indexed
+ * getters return NULL and leave target_size untouched if the index is invalid.
+ * target_size may be NULL. */
+extern ROCKSDB_LIBRARY_API size_t rocksdb_options_get_db_path_count(
+    const rocksdb_options_t*);
+extern ROCKSDB_LIBRARY_API size_t rocksdb_options_get_cf_path_count(
+    const rocksdb_options_t*);
+extern ROCKSDB_LIBRARY_API const char* rocksdb_options_get_db_path_at(
+    const rocksdb_options_t*, size_t index, uint64_t* target_size);
+extern ROCKSDB_LIBRARY_API const char* rocksdb_options_get_cf_path_at(
+    const rocksdb_options_t*, size_t index, uint64_t* target_size);
+
+/* Return the number of entries. When values is non-NULL, copy up to capacity. */
+extern ROCKSDB_LIBRARY_API size_t rocksdb_options_get_compression_per_level(
+    const rocksdb_options_t*, int* values, size_t capacity);
+extern ROCKSDB_LIBRARY_API size_t
+rocksdb_options_get_max_bytes_for_level_multiplier_additional(
+    const rocksdb_options_t*, int* values, size_t capacity);
+
+/* Names are borrowed until the factory changes or the options are destroyed. */
+extern ROCKSDB_LIBRARY_API const char* rocksdb_options_get_memtable_factory_name(
+    const rocksdb_options_t*);
+extern ROCKSDB_LIBRARY_API const char* rocksdb_options_get_table_factory_name(
+    const rocksdb_options_t*);
+
 extern ROCKSDB_LIBRARY_API void rocksdb_options_set_env(rocksdb_options_t*,
                                                         rocksdb_env_t*);
 extern ROCKSDB_LIBRARY_API void rocksdb_options_set_info_log(rocksdb_options_t*,
@@ -2645,6 +2700,12 @@ extern ROCKSDB_LIBRARY_API void rocksdb_mergeoperator_destroy(
 
 extern ROCKSDB_LIBRARY_API rocksdb_readoptions_t* rocksdb_readoptions_create(
     void);
+/* Copies all settings. Keep borrowed inputs (snapshot, slice contents and
+ * separately created filter handles) valid for both copies and their iterators.
+ * Release the returned object with rocksdb_readoptions_destroy. */
+extern ROCKSDB_LIBRARY_API rocksdb_readoptions_t* rocksdb_readoptions_create_copy(
+    const rocksdb_readoptions_t*);
+
 extern ROCKSDB_LIBRARY_API void rocksdb_readoptions_destroy(
     rocksdb_readoptions_t*);
 #include "c_api_gen/c_generated_readoptions_auto.h.inc"
@@ -2886,6 +2947,13 @@ extern ROCKSDB_LIBRARY_API void rocksdb_write_buffer_manager_set_flush_policy(
 extern ROCKSDB_LIBRARY_API rocksdb_sst_file_manager_t*
 rocksdb_sst_file_manager_create(rocksdb_env_t* env);
 
+/* The manager shares logger ownership. Keep env alive while using it.
+ * A zero max_delete_chunk_bytes disables chunked deletion. */
+extern ROCKSDB_LIBRARY_API rocksdb_sst_file_manager_t*
+rocksdb_sst_file_manager_create_with_options(
+    rocksdb_env_t* env, const rocksdb_logger_t* logger, int64_t rate_bytes,
+    double max_trash_db_ratio, uint64_t max_delete_chunk_bytes, char** errptr);
+
 extern ROCKSDB_LIBRARY_API void rocksdb_sst_file_manager_destroy(
     rocksdb_sst_file_manager_t* sfm);
 
@@ -3023,6 +3091,10 @@ extern ROCKSDB_LIBRARY_API void rocksdb_env_destroy(rocksdb_env_t*);
 
 extern ROCKSDB_LIBRARY_API rocksdb_envoptions_t* rocksdb_envoptions_create(
     void);
+/* Copies file I/O settings and shares the database options' rate limiter. */
+extern ROCKSDB_LIBRARY_API rocksdb_envoptions_t* rocksdb_envoptions_create_from_db(
+    const rocksdb_options_t*);
+
 extern ROCKSDB_LIBRARY_API void rocksdb_envoptions_destroy(
     rocksdb_envoptions_t* opt);
 extern ROCKSDB_LIBRARY_API void rocksdb_envoptions_set_rate_limiter(
@@ -3937,6 +4009,12 @@ extern ROCKSDB_LIBRARY_API void rocksdb_transaction_options_destroy(
 
 extern ROCKSDB_LIBRARY_API rocksdb_optimistictransaction_options_t*
 rocksdb_optimistictransaction_options_create(void);
+
+/* The comparator is borrowed and must outlive these options and any
+ * transactions created using them. Pass NULL for the bytewise comparator. */
+extern ROCKSDB_LIBRARY_API void
+rocksdb_optimistictransaction_options_set_comparator(
+    rocksdb_optimistictransaction_options_t*, const rocksdb_comparator_t*);
 
 extern ROCKSDB_LIBRARY_API rocksdb_optimistictransactiondb_lock_buckets_t*
 rocksdb_optimistictransactiondb_lock_buckets_create(

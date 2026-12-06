@@ -6298,6 +6298,65 @@ int main(int argc, char** argv) {
     rocksdb_options_destroy(util_options);
   }
 
+  StartPhase("option_composition");
+  {
+    rocksdb_options_t* db_options = rocksdb_options_create();
+    rocksdb_options_t* cf_options = rocksdb_options_create();
+    rocksdb_dbpath_t* path = rocksdb_dbpath_create("sst-dir", 8192);
+    const rocksdb_dbpath_t* paths[] = {path};
+    const int compression[] = {rocksdb_no_compression, rocksdb_lz4_compression};
+    int multipliers[] = {1, 2, 4};
+    int values[] = {-1, -1, -1};
+    uint64_t target_size = 0;
+    rocksdb_options_set_create_if_missing(db_options, 1);
+    rocksdb_options_set_use_direct_reads(db_options, 1);
+    rocksdb_options_set_db_paths(db_options, paths, 1);
+    rocksdb_options_set_cf_paths(cf_options, paths, 1);
+    rocksdb_options_set_write_buffer_size(cf_options, 1048576);
+    rocksdb_options_set_compression_per_level(cf_options, compression, 2);
+    rocksdb_options_set_max_bytes_for_level_multiplier_additional(
+        cf_options, multipliers, 3);
+
+    rocksdb_options_t* combined =
+        rocksdb_options_create_combined(db_options, cf_options);
+    rocksdb_options_destroy(db_options);
+    rocksdb_options_destroy(cf_options);
+    rocksdb_dbpath_destroy(path);
+    CheckCondition(rocksdb_options_get_create_if_missing(combined) == 1);
+    CheckCondition(rocksdb_options_get_write_buffer_size(combined) == 1048576);
+    CheckCondition(rocksdb_options_get_db_path_count(combined) == 1);
+    CheckCondition(rocksdb_options_get_cf_path_count(combined) == 1);
+    CheckCondition(strcmp(rocksdb_options_get_db_path_at(combined, 0,
+                                                        &target_size),
+                          "sst-dir") == 0);
+    CheckCondition(target_size == 8192);
+    CheckCondition(rocksdb_options_get_cf_path_at(combined, 1, NULL) == NULL);
+    CheckCondition(rocksdb_options_get_compression_per_level(combined, NULL, 0) ==
+                   2);
+    CheckCondition(rocksdb_options_get_compression_per_level(combined, values, 1) ==
+                   2);
+    CheckCondition(values[0] == rocksdb_no_compression && values[1] == -1);
+    CheckCondition(
+        rocksdb_options_get_max_bytes_for_level_multiplier_additional(
+            combined, values, 3) == 3);
+    CheckCondition(values[0] == 1 && values[1] == 2 && values[2] == 4);
+    CheckCondition(rocksdb_options_get_memtable_factory_name(combined) != NULL);
+    CheckCondition(rocksdb_options_get_table_factory_name(combined) != NULL);
+
+    rocksdb_options_t* db_only = rocksdb_options_create_db_only(combined);
+    rocksdb_options_t* cf_only = rocksdb_options_create_cf_only(combined);
+    rocksdb_envoptions_t* env_options = rocksdb_envoptions_create_from_db(db_only);
+    rocksdb_options_destroy(combined);
+    CheckCondition(rocksdb_options_get_cf_path_count(db_only) == 0);
+    CheckCondition(rocksdb_options_get_db_path_count(cf_only) == 0);
+    CheckCondition(rocksdb_options_get_create_if_missing(cf_only) == 0);
+    CheckCondition(rocksdb_options_get_write_buffer_size(cf_only) == 1048576);
+    CheckCondition(rocksdb_envoptions_get_use_direct_reads(env_options) == 1);
+    rocksdb_envoptions_destroy(env_options);
+    rocksdb_options_destroy(cf_only);
+    rocksdb_options_destroy(db_only);
+  }
+
   StartPhase("options_auto");
   {
     rocksdb_options_t* o;
@@ -6431,7 +6490,12 @@ int main(int argc, char** argv) {
     rocksdb_readoptions_set_request_id(ro, "request-123", 11);
     request_id = rocksdb_readoptions_get_request_id(ro, &request_id_len);
     CheckEqual("request-123", request_id, request_id_len);
+    rocksdb_readoptions_t* copy = rocksdb_readoptions_create_copy(ro);
     rocksdb_readoptions_clear_request_id(ro);
+    request_id = rocksdb_readoptions_get_request_id(copy, &request_id_len);
+    CheckEqual("request-123", request_id, request_id_len);
+    CheckCondition(rocksdb_readoptions_get_allow_unprepared_value(copy) == 1);
+    rocksdb_readoptions_destroy(copy);
     request_id = rocksdb_readoptions_get_request_id(ro, &request_id_len);
     CheckCondition(request_id == NULL);
     CheckCondition(request_id_len == 0);
@@ -9237,6 +9301,15 @@ int main(int argc, char** argv) {
     rocksdb_options_set_sst_file_manager(sfm_options, NULL);
     rocksdb_options_destroy(sfm_options);
 
+    rocksdb_sst_file_manager_destroy(sst_file_manager);
+    sst_file_manager = rocksdb_sst_file_manager_create_with_options(
+        env, NULL, 4096, 0.125, 1024, &err);
+    CheckNoError(err);
+    CheckCondition(4096 ==
+                   rocksdb_sst_file_manager_get_delete_rate_bytes_per_second(
+                       sst_file_manager));
+    CheckCondition(0.125 == rocksdb_sst_file_manager_get_max_trash_db_ratio(
+                                sst_file_manager));
     rocksdb_sst_file_manager_destroy(sst_file_manager);
   }
 

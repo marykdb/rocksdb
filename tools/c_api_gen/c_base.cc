@@ -6045,6 +6045,62 @@ rocksdb_options_t* rocksdb_options_create_copy(rocksdb_options_t* options) {
   return new rocksdb_options_t(*options);
 }
 
+rocksdb_options_t* rocksdb_options_create_combined(
+    const rocksdb_options_t* db, const rocksdb_options_t* cf) {
+  return new rocksdb_options_t{Options(DBOptions(db->rep),
+                                       ColumnFamilyOptions(cf->rep)),
+                               db->skip_checking_sst_file_sizes_on_db_open};
+}
+
+rocksdb_options_t* rocksdb_options_create_db_only(
+    const rocksdb_options_t* options) {
+  rocksdb_options_t defaults;
+  return rocksdb_options_create_combined(options, &defaults);
+}
+
+rocksdb_options_t* rocksdb_options_create_cf_only(
+    const rocksdb_options_t* options) {
+  rocksdb_options_t defaults;
+  return rocksdb_options_create_combined(&defaults, options);
+}
+
+rocksdb_options_t* rocksdb_column_family_handle_get_options(
+    const rocksdb_column_family_handle_t* handle, char** errptr) {
+  ColumnFamilyDescriptor descriptor;
+  if (SaveError(errptr, handle->rep->GetDescriptor(&descriptor))) {
+    return nullptr;
+  }
+  return new rocksdb_options_t{Options(DBOptions(), descriptor.options)};
+}
+
+void rocksdb_options_optimize_for_small_db(rocksdb_options_t* options) {
+  options->rep.OptimizeForSmallDb();
+}
+
+void rocksdb_db_options_optimize_for_small_db(rocksdb_options_t* options) {
+  options->rep.DBOptions::OptimizeForSmallDb();
+}
+
+void rocksdb_cf_options_optimize_for_small_db(rocksdb_options_t* options) {
+  options->rep.ColumnFamilyOptions::OptimizeForSmallDb();
+}
+
+void rocksdb_cf_options_optimize_for_small_db_with_cache(
+    rocksdb_options_t* options, const rocksdb_cache_t* cache) {
+  std::shared_ptr<Cache> shared_cache = cache->rep;
+  options->rep.ColumnFamilyOptions::OptimizeForSmallDb(&shared_cache);
+}
+
+void rocksdb_options_apply_old_defaults(rocksdb_options_t* options, int major,
+                                         int minor) {
+  options->rep.OldDefaults(major, minor);
+}
+
+void rocksdb_cf_options_apply_old_defaults(rocksdb_options_t* options, int major,
+                                            int minor) {
+  options->rep.ColumnFamilyOptions::OldDefaults(major, minor);
+}
+
 void rocksdb_options_increase_parallelism(rocksdb_options_t* opt,
                                           int total_threads) {
   opt->rep.IncreaseParallelism(total_threads);
@@ -6195,6 +6251,66 @@ void rocksdb_options_set_cf_paths(rocksdb_options_t* opt,
     cf_paths[i] = dbpath_values[i]->rep;
   }
   opt->rep.cf_paths = cf_paths;
+}
+
+size_t rocksdb_options_get_db_path_count(const rocksdb_options_t* opt) {
+  return opt->rep.db_paths.size();
+}
+
+size_t rocksdb_options_get_cf_path_count(const rocksdb_options_t* opt) {
+  return opt->rep.cf_paths.size();
+}
+
+static const char* GetOptionPath(const std::vector<DbPath>& paths, size_t index,
+                                 uint64_t* target_size) {
+  if (index >= paths.size()) {
+    return nullptr;
+  }
+  const DbPath& path = paths[index];
+  if (target_size != nullptr) {
+    *target_size = path.target_size;
+  }
+  return path.path.c_str();
+}
+
+const char* rocksdb_options_get_db_path_at(const rocksdb_options_t* opt,
+                                           size_t index,
+                                           uint64_t* target_size) {
+  return GetOptionPath(opt->rep.db_paths, index, target_size);
+}
+
+const char* rocksdb_options_get_cf_path_at(const rocksdb_options_t* opt,
+                                           size_t index,
+                                           uint64_t* target_size) {
+  return GetOptionPath(opt->rep.cf_paths, index, target_size);
+}
+
+size_t rocksdb_options_get_compression_per_level(const rocksdb_options_t* opt,
+                                                 int* values,
+                                                 size_t capacity) {
+  const auto& levels = opt->rep.compression_per_level;
+  if (values != nullptr) {
+    std::copy_n(levels.begin(), std::min(capacity, levels.size()), values);
+  }
+  return levels.size();
+}
+
+size_t rocksdb_options_get_max_bytes_for_level_multiplier_additional(
+    const rocksdb_options_t* opt, int* values, size_t capacity) {
+  const auto& levels = opt->rep.max_bytes_for_level_multiplier_additional;
+  if (values != nullptr) {
+    std::copy_n(levels.begin(), std::min(capacity, levels.size()), values);
+  }
+  return levels.size();
+}
+
+const char* rocksdb_options_get_memtable_factory_name(
+    const rocksdb_options_t* opt) {
+  return opt->rep.memtable_factory ? opt->rep.memtable_factory->Name() : nullptr;
+}
+
+const char* rocksdb_options_get_table_factory_name(const rocksdb_options_t* opt) {
+  return opt->rep.table_factory ? opt->rep.table_factory->Name() : nullptr;
 }
 
 rocksdb_logger_t* rocksdb_logger_create_stderr_logger(int log_level,
@@ -7041,6 +7157,36 @@ rocksdb_readoptions_t* rocksdb_readoptions_create() {
   return result;
 }
 
+rocksdb_readoptions_t* rocksdb_readoptions_create_copy(
+    const rocksdb_readoptions_t* source) {
+  std::unique_ptr<rocksdb_readoptions_t> copy =
+      std::make_unique<rocksdb_readoptions_t>();
+  copy->rep = source->rep;
+  if (source->rep.iterate_upper_bound != nullptr) {
+    copy->upper_bound = *source->rep.iterate_upper_bound;
+    copy->rep.iterate_upper_bound = &copy->upper_bound;
+  }
+  if (source->rep.iterate_lower_bound != nullptr) {
+    copy->lower_bound = *source->rep.iterate_lower_bound;
+    copy->rep.iterate_lower_bound = &copy->lower_bound;
+  }
+  if (source->rep.timestamp != nullptr) {
+    copy->timestamp = *source->rep.timestamp;
+    copy->rep.timestamp = &copy->timestamp;
+  }
+  if (source->rep.iter_start_ts != nullptr) {
+    copy->iter_start_ts = *source->rep.iter_start_ts;
+    copy->rep.iter_start_ts = &copy->iter_start_ts;
+  }
+  if (source->rep.request_id != nullptr) {
+    copy->request_id = std::make_unique<std::string>(*source->rep.request_id);
+    copy->rep.request_id = copy->request_id.get();
+  }
+  copy->table_index_factory = source->table_index_factory;
+  copy->SetTableFilter(source->table_filter);
+  return copy.release();
+}
+
 void rocksdb_readoptions_destroy(rocksdb_readoptions_t* opt) { delete opt; }
 
 #include "c_api_gen/c_generated_readoptions_auto.cc.inc"
@@ -7646,6 +7792,19 @@ rocksdb_sst_file_manager_t* rocksdb_sst_file_manager_create(
   return sfm;
 }
 
+rocksdb_sst_file_manager_t* rocksdb_sst_file_manager_create_with_options(
+    rocksdb_env_t* env, const rocksdb_logger_t* logger, int64_t rate_bytes,
+    double max_trash_db_ratio, uint64_t max_delete_chunk_bytes, char** errptr) {
+  Status status;
+  std::unique_ptr<SstFileManager> manager(ROCKSDB_NAMESPACE::NewSstFileManager(
+      env->rep, logger == nullptr ? nullptr : logger->rep, "", rate_bytes, true,
+      &status, max_trash_db_ratio, max_delete_chunk_bytes));
+  if (SaveError(errptr, status)) {
+    return nullptr;
+  }
+  return new rocksdb_sst_file_manager_t{std::move(manager)};
+}
+
 void rocksdb_sst_file_manager_destroy(rocksdb_sst_file_manager_t* sfm) {
   delete sfm;
 }
@@ -7828,6 +7987,12 @@ void rocksdb_env_destroy(rocksdb_env_t* env) {
 rocksdb_envoptions_t* rocksdb_envoptions_create() {
   rocksdb_envoptions_t* opt = new rocksdb_envoptions_t;
   return opt;
+}
+
+rocksdb_envoptions_t* rocksdb_envoptions_create_from_db(
+    const rocksdb_options_t* opt) {
+  return new rocksdb_envoptions_t{EnvOptions(DBOptions(opt->rep)),
+                                  opt->rep.rate_limiter};
 }
 
 void rocksdb_envoptions_destroy(rocksdb_envoptions_t* opt) { delete opt; }
@@ -9129,6 +9294,12 @@ size_t rocksdb_options_get_max_manifest_file_size(rocksdb_options_t* opt) {
 rocksdb_optimistictransaction_options_t*
 rocksdb_optimistictransaction_options_create() {
   return new rocksdb_optimistictransaction_options_t;
+}
+
+void rocksdb_optimistictransaction_options_set_comparator(
+    rocksdb_optimistictransaction_options_t* options,
+    const rocksdb_comparator_t* comparator) {
+  options->rep.cmp = comparator == nullptr ? BytewiseComparator() : comparator;
 }
 
 void rocksdb_optimistictransaction_options_destroy(

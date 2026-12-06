@@ -1,0 +1,1 @@
+The C API now supports option composition and projection, read-option copies, live column-family options, option presets and typed configuration getters, SST file manager construction options, and optimistic transaction comparators.

@@ -130,18 +130,34 @@ extern ROCKSDB_LIBRARY_API void rocksdb_repair_db(
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_clear(
     rocksdb_writebatch_t* b);
 
-extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put(
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put(rocksdb_writebatch_t* b,
+                                                       const char* key,
+                                                       size_t klen,
+                                                       const char* val,
+                                                       size_t vlen);
+
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put_checked(
     rocksdb_writebatch_t* b, const char* key, size_t klen, const char* val,
     size_t vlen, char** errptr);
 
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put_cf(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* val, size_t vlen);
+
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* val, size_t vlen, char** errptr);
 
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete(
+    rocksdb_writebatch_t* b, const char* key, size_t klen);
+
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_checked(
     rocksdb_writebatch_t* b, const char* key, size_t klen, char** errptr);
 
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put_log_data(
+    rocksdb_writebatch_t* b, const char* blob, size_t len);
+
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put_log_data_checked(
     rocksdb_writebatch_t* b, const char* blob, size_t len, char** errptr);
 
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_set_save_point(

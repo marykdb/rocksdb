@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-REGEN_ALL = ROOT / "tools/c_api_gen/regen_all.py"
+GENERATOR_DIR = Path("tools/c_api_gen")
 CLANG_FORMAT_STYLE_FILE = ROOT / ".clang-format"
 GENERATED_DIRS = (
     Path("c_api_gen"),
@@ -71,9 +71,9 @@ GENERATED_FILES = (
 )
 
 
-def copy_generated_dirs(destination_root: Path) -> None:
+def copy_generated_outputs(source_root: Path, destination_root: Path) -> None:
     for rel_dir in GENERATED_DIRS:
-        source = ROOT / rel_dir
+        source = source_root / rel_dir
         if not source.is_dir():
             raise FileNotFoundError(f"Generated directory missing: {source}")
 
@@ -81,12 +81,24 @@ def copy_generated_dirs(destination_root: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, destination)
     for rel_file in GENERATED_FILES:
-        source = ROOT / rel_file
+        source = source_root / rel_file
         if not source.is_file():
             raise FileNotFoundError(f"Generated file missing: {source}")
         destination = destination_root / rel_file
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
+
+
+def copy_generator_inputs(destination: Path) -> None:
+    # The generator reads the public headers, its templates and the generated
+    # fragments that seed wrapper discovery. Keep its writes in the scratch tree.
+    for path in (Path("include"), GENERATOR_DIR, *GENERATED_DIRS):
+        shutil.copytree(
+            ROOT / path, destination / path,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    shutil.copy2(CLANG_FORMAT_STYLE_FILE, destination / ".clang-format")
+    (destination / "db").mkdir()
 
 
 def collect_inc_files(root: Path) -> list[str]:
@@ -153,28 +165,26 @@ def main() -> int:
         work_root = Path(tmp)
         checked_in_root = work_root / "checked_in"
         regenerated_root = work_root / "regenerated"
+        source_root = work_root / "source"
 
-        copy_generated_dirs(checked_in_root)
+        copy_generated_outputs(ROOT, checked_in_root)
         format_generated_dirs(checked_in_root, clang_format)
+        copy_generator_inputs(source_root)
 
-        # Pass the pinned formatter down so the regenerated .inc fragments (and
-        # thus the inlined c.h/c.cc) are canonicalized with the same clang-format
-        # version on both sides of the comparison.
         subprocess.run(
             [
                 sys.executable,
-                str(REGEN_ALL),
+                str(source_root / GENERATOR_DIR / "regen_all.py"),
                 "--clang-format",
-                args.clang_format,
+                clang_format,
                 "--clang",
                 args.clang,
             ],
-            cwd=ROOT,
+            cwd=source_root,
             check=True,
         )
-        format_generated_dirs(ROOT, clang_format)
 
-        copy_generated_dirs(regenerated_root)
+        copy_generated_outputs(source_root, regenerated_root)
         return compare_snapshots(work_root)
 
 

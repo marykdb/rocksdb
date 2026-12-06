@@ -718,6 +718,10 @@ struct rocksdb_readoptions_t {
     rep.table_filter = filter.get();
     table_filter = std::move(filter);
   }
+
+  std::shared_ptr<const CTableFilter> ShareTableFilter() const {
+    return table_filter ? table_filter : nullptr;
+  }
 };
 
 struct rocksdb_writeoptions_t {
@@ -869,7 +873,6 @@ struct rocksdb_envoptions_t {
 };
 struct rocksdb_ingestexternalfileoptions_t {
   IngestExternalFileOptions rep;
-  bool legacy_write_global_seqno = false;
 };
 struct rocksdb_trace_options_t {
   TraceOptions rep;
@@ -1451,6 +1454,15 @@ static bool SaveError(char** errptr, const Status& s) {
 
   *errptr = strdup(combined_error.c_str());
   return true;
+}
+
+// Some upstream entry points have no error output.
+static void SaveOptionalError(char** errptr, const Status& status) {
+  if (errptr == nullptr) {
+    (void)status.ok();
+  } else {
+    SaveError(errptr, status);
+  }
 }
 
 static const CreateBackupOptions& GetCreateBackupOptions(
@@ -2342,9 +2354,11 @@ uint32_t rocksdb_backup_engine_info_number_files(
   return info->rep[index].number_files;
 }
 
-char* rocksdb_backup_engine_info_app_metadata(
-    const rocksdb_backup_engine_info_t* info, int index) {
-  return strdup(info->rep[index].app_metadata.c_str());
+const char* rocksdb_backup_engine_info_app_metadata(
+    const rocksdb_backup_engine_info_t* info, int index, size_t* len) {
+  const std::string& app_metadata = info->rep[index].app_metadata;
+  *len = app_metadata.size();
+  return app_metadata.data();
 }
 
 void rocksdb_backup_engine_info_destroy(
@@ -2681,6 +2695,18 @@ rocksdb_column_family_handle_t** rocksdb_create_column_families(
 }
 
 rocksdb_column_family_handle_t* rocksdb_create_column_family_with_import(
+    rocksdb_t* db, rocksdb_options_t* column_family_options,
+    const char* column_family_name,
+    rocksdb_import_column_family_options_t* import_options,
+    rocksdb_export_import_files_metadata_t* export_import_files_metadata,
+    char** errptr) {
+  return rocksdb_create_column_family_with_import_and_length(
+      db, column_family_options, column_family_name, strlen(column_family_name),
+      import_options, export_import_files_metadata, errptr);
+}
+
+rocksdb_column_family_handle_t*
+rocksdb_create_column_family_with_import_and_length(
     rocksdb_t* db, const rocksdb_options_t* column_family_options,
     const char* column_family_name, size_t column_family_name_length,
     const rocksdb_import_column_family_options_t* import_options,
@@ -3522,7 +3548,7 @@ rocksdb_iterator_t* rocksdb_create_iterator(
     rocksdb_t* db, const rocksdb_readoptions_t* options) {
   rocksdb_iterator_t* result = new rocksdb_iterator_t;
   result->rep = WrapCIterator(db->rep->NewIterator(options->rep), db->is_ttl);
-  result->table_filter_owner = options->table_filter;
+  result->table_filter_owner = options->ShareTableFilter();
   return result;
 }
 
@@ -3656,7 +3682,7 @@ rocksdb_iterator_t* rocksdb_create_iterator_cf(
   rocksdb_iterator_t* result = new rocksdb_iterator_t;
   result->rep = WrapCIterator(
       db->rep->NewIterator(options->rep, column_family->rep), db->is_ttl);
-  result->table_filter_owner = options->table_filter;
+  result->table_filter_owner = options->ShareTableFilter();
   return result;
 }
 
@@ -3706,7 +3732,7 @@ void rocksdb_create_iterators(rocksdb_t* db, rocksdb_readoptions_t* opts,
     iterators[i] = new rocksdb_iterator_t;
     iterators[i]->rep = WrapCIterator(res[i], db->is_ttl);
     iterators[i]->snapshot_owner = snapshot_owner;
-    iterators[i]->table_filter_owner = opts->table_filter;
+    iterators[i]->table_filter_owner = opts->ShareTableFilter();
   }
 }
 
@@ -4040,29 +4066,38 @@ const rocksdb_livefiles_t* rocksdb_livefiles(rocksdb_t* db) {
   return result;
 }
 
+void rocksdb_compact_range_checked(
+    rocksdb_t* db, rocksdb_column_family_handle_t* column_family,
+    const rocksdb_compactoptions_t* options, const char* start_key,
+    size_t start_key_len, const char* limit_key, size_t limit_key_len,
+    char** errptr) {
+  const CompactRangeOptions defaults;
+  const CompactRangeOptions& compaction_options =
+      options ? options->rep : defaults;
+  ColumnFamilyHandle* cf =
+      column_family ? column_family->rep : db->rep->DefaultColumnFamily();
+  const Slice start = start_key ? Slice(start_key, start_key_len) : Slice();
+  const Slice limit = limit_key ? Slice(limit_key, limit_key_len) : Slice();
+  SaveOptionalError(errptr,
+                    db->rep->CompactRange(compaction_options, cf,
+                                          start_key ? &start : nullptr,
+                                          limit_key ? &limit : nullptr));
+}
+
 void rocksdb_compact_range(rocksdb_t* db, const char* start_key,
                            size_t start_key_len, const char* limit_key,
                            size_t limit_key_len) {
-  Slice a;
-  Slice b;
-  db->rep->CompactRange(
-      CompactRangeOptions(),
-      // Pass nullptr Slice if corresponding "const char*" is nullptr
-      (start_key ? (a = Slice(start_key, start_key_len), &a) : nullptr),
-      (limit_key ? (b = Slice(limit_key, limit_key_len), &b) : nullptr));
+  rocksdb_compact_range_checked(db, nullptr, nullptr, start_key, start_key_len,
+                                limit_key, limit_key_len, nullptr);
 }
 
 void rocksdb_compact_range_cf(rocksdb_t* db,
                               rocksdb_column_family_handle_t* column_family,
                               const char* start_key, size_t start_key_len,
                               const char* limit_key, size_t limit_key_len) {
-  Slice a;
-  Slice b;
-  db->rep->CompactRange(
-      CompactRangeOptions(), column_family->rep,
-      // Pass nullptr Slice if corresponding "const char*" is nullptr
-      (start_key ? (a = Slice(start_key, start_key_len), &a) : nullptr),
-      (limit_key ? (b = Slice(limit_key, limit_key_len), &b) : nullptr));
+  rocksdb_compact_range_checked(db, column_family, nullptr, start_key,
+                                start_key_len, limit_key, limit_key_len,
+                                nullptr);
 }
 
 void rocksdb_suggest_compact_range(rocksdb_t* db, const char* start_key,
@@ -4093,13 +4128,8 @@ void rocksdb_suggest_compact_range_cf(
 void rocksdb_compact_range_opt(rocksdb_t* db, rocksdb_compactoptions_t* opt,
                                const char* start_key, size_t start_key_len,
                                const char* limit_key, size_t limit_key_len) {
-  Slice a;
-  Slice b;
-  db->rep->CompactRange(
-      opt->rep,
-      // Pass nullptr Slice if corresponding "const char*" is nullptr
-      (start_key ? (a = Slice(start_key, start_key_len), &a) : nullptr),
-      (limit_key ? (b = Slice(limit_key, limit_key_len), &b) : nullptr));
+  rocksdb_compact_range_checked(db, nullptr, opt, start_key, start_key_len,
+                                limit_key, limit_key_len, nullptr);
 }
 
 void rocksdb_compact_range_cf_opt(rocksdb_t* db,
@@ -4107,13 +4137,9 @@ void rocksdb_compact_range_cf_opt(rocksdb_t* db,
                                   rocksdb_compactoptions_t* opt,
                                   const char* start_key, size_t start_key_len,
                                   const char* limit_key, size_t limit_key_len) {
-  Slice a;
-  Slice b;
-  db->rep->CompactRange(
-      opt->rep, column_family->rep,
-      // Pass nullptr Slice if corresponding "const char*" is nullptr
-      (start_key ? (a = Slice(start_key, start_key_len), &a) : nullptr),
-      (limit_key ? (b = Slice(limit_key, limit_key_len), &b) : nullptr));
+  rocksdb_compact_range_checked(db, column_family, opt, start_key,
+                                start_key_len, limit_key, limit_key_len,
+                                nullptr);
 }
 
 void rocksdb_compact_files_output_file_names_destroy(
@@ -4312,27 +4338,50 @@ int rocksdb_writebatch_count(rocksdb_writebatch_t* b) { return b->rep.Count(); }
 void rocksdb_writebatch_clear(rocksdb_writebatch_t* b) { b->rep.Clear(); }
 
 void rocksdb_writebatch_put(rocksdb_writebatch_t* b, const char* key,
-                            size_t klen, const char* val, size_t vlen,
-                            char** errptr) {
-  SaveError(errptr, b->rep.Put(Slice(key, klen), Slice(val, vlen)));
+                            size_t klen, const char* val, size_t vlen) {
+  rocksdb_writebatch_put_checked(b, key, klen, val, vlen, nullptr);
+}
+
+void rocksdb_writebatch_put_checked(rocksdb_writebatch_t* b, const char* key,
+                                    size_t klen, const char* val, size_t vlen,
+                                    char** errptr) {
+  SaveOptionalError(errptr, b->rep.Put(Slice(key, klen), Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_put_cf(rocksdb_writebatch_t* b,
                                rocksdb_column_family_handle_t* column_family,
                                const char* key, size_t klen, const char* val,
-                               size_t vlen, char** errptr) {
-  SaveError(errptr,
-            b->rep.Put(column_family->rep, Slice(key, klen), Slice(val, vlen)));
+                               size_t vlen) {
+  rocksdb_writebatch_put_cf_checked(b, column_family, key, klen, val, vlen,
+                                    nullptr);
+}
+
+void rocksdb_writebatch_put_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* val, size_t vlen, char** errptr) {
+  SaveOptionalError(errptr, b->rep.Put(column_family->rep, Slice(key, klen),
+                                       Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_delete(rocksdb_writebatch_t* b, const char* key,
-                               size_t klen, char** errptr) {
-  SaveError(errptr, b->rep.Delete(Slice(key, klen)));
+                               size_t klen) {
+  rocksdb_writebatch_delete_checked(b, key, klen, nullptr);
+}
+
+void rocksdb_writebatch_delete_checked(rocksdb_writebatch_t* b, const char* key,
+                                       size_t klen, char** errptr) {
+  SaveOptionalError(errptr, b->rep.Delete(Slice(key, klen)));
 }
 
 void rocksdb_writebatch_put_log_data(rocksdb_writebatch_t* b, const char* blob,
-                                     size_t len, char** errptr) {
-  SaveError(errptr, b->rep.PutLogData(Slice(blob, len)));
+                                     size_t len) {
+  rocksdb_writebatch_put_log_data_checked(b, blob, len, nullptr);
+}
+
+void rocksdb_writebatch_put_log_data_checked(rocksdb_writebatch_t* b,
+                                             const char* blob, size_t len,
+                                             char** errptr) {
+  SaveOptionalError(errptr, b->rep.PutLogData(Slice(blob, len)));
 }
 
 void rocksdb_writebatch_set_save_point(rocksdb_writebatch_t* b) {
@@ -4357,16 +4406,36 @@ void rocksdb_writebatch_verify_checksum(rocksdb_writebatch_t* b,
 void rocksdb_writebatch_put_cf_with_ts(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* ts, size_t tslen, const char* val,
+    size_t vlen) {
+  rocksdb_writebatch_put_cf_with_ts_checked(b, column_family, key, klen, ts,
+                                            tslen, val, vlen, nullptr);
+}
+
+void rocksdb_writebatch_put_cf_with_ts_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* ts, size_t tslen, const char* val,
     size_t vlen, char** errptr) {
-  SaveError(errptr, b->rep.Put(column_family->rep, Slice(key, klen),
-                               Slice(ts, tslen), Slice(val, vlen)));
+  SaveOptionalError(errptr, b->rep.Put(column_family->rep, Slice(key, klen),
+                                       Slice(ts, tslen), Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_putv(rocksdb_writebatch_t* b, int num_keys,
                              const char* const* keys_list,
                              const size_t* keys_list_sizes, int num_values,
                              const char* const* values_list,
-                             const size_t* values_list_sizes, char** errptr) {
+                             const size_t* values_list_sizes) {
+  rocksdb_writebatch_putv_checked(b, num_keys, keys_list, keys_list_sizes,
+                                  num_values, values_list, values_list_sizes,
+                                  nullptr);
+}
+
+void rocksdb_writebatch_putv_checked(rocksdb_writebatch_t* b, int num_keys,
+                                     const char* const* keys_list,
+                                     const size_t* keys_list_sizes,
+                                     int num_values,
+                                     const char* const* values_list,
+                                     const size_t* values_list_sizes,
+                                     char** errptr) {
   std::vector<Slice> key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
@@ -4375,7 +4444,8 @@ void rocksdb_writebatch_putv(rocksdb_writebatch_t* b, int num_keys,
   for (int i = 0; i < num_values; i++) {
     value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
   }
-  SaveError(errptr, b->rep.Put(SliceParts(key_slices.data(), num_keys),
+  SaveOptionalError(errptr,
+                    b->rep.Put(SliceParts(key_slices.data(), num_keys),
                                SliceParts(value_slices.data(), num_values)));
 }
 
@@ -4384,8 +4454,17 @@ void rocksdb_writebatch_putv_cf(rocksdb_writebatch_t* b,
                                 int num_keys, const char* const* keys_list,
                                 const size_t* keys_list_sizes, int num_values,
                                 const char* const* values_list,
-                                const size_t* values_list_sizes,
-                                char** errptr) {
+                                const size_t* values_list_sizes) {
+  rocksdb_writebatch_putv_cf_checked(b, column_family, num_keys, keys_list,
+                                     keys_list_sizes, num_values, values_list,
+                                     values_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_putv_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
+    int num_values, const char* const* values_list,
+    const size_t* values_list_sizes, char** errptr) {
   std::vector<Slice> key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
@@ -4394,30 +4473,55 @@ void rocksdb_writebatch_putv_cf(rocksdb_writebatch_t* b,
   for (int i = 0; i < num_values; i++) {
     value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
   }
-  SaveError(errptr, b->rep.Put(column_family->rep,
-                               SliceParts(key_slices.data(), num_keys),
-                               SliceParts(value_slices.data(), num_values)));
+  SaveOptionalError(
+      errptr,
+      b->rep.Put(column_family->rep, SliceParts(key_slices.data(), num_keys),
+                 SliceParts(value_slices.data(), num_values)));
 }
 
 void rocksdb_writebatch_merge(rocksdb_writebatch_t* b, const char* key,
-                              size_t klen, const char* val, size_t vlen,
-                              char** errptr) {
-  SaveError(errptr, b->rep.Merge(Slice(key, klen), Slice(val, vlen)));
+                              size_t klen, const char* val, size_t vlen) {
+  rocksdb_writebatch_merge_checked(b, key, klen, val, vlen, nullptr);
+}
+
+void rocksdb_writebatch_merge_checked(rocksdb_writebatch_t* b, const char* key,
+                                      size_t klen, const char* val, size_t vlen,
+                                      char** errptr) {
+  SaveOptionalError(errptr, b->rep.Merge(Slice(key, klen), Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_merge_cf(rocksdb_writebatch_t* b,
                                  rocksdb_column_family_handle_t* column_family,
                                  const char* key, size_t klen, const char* val,
-                                 size_t vlen, char** errptr) {
-  SaveError(errptr, b->rep.Merge(column_family->rep, Slice(key, klen),
-                                 Slice(val, vlen)));
+                                 size_t vlen) {
+  rocksdb_writebatch_merge_cf_checked(b, column_family, key, klen, val, vlen,
+                                      nullptr);
+}
+
+void rocksdb_writebatch_merge_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* val, size_t vlen, char** errptr) {
+  SaveOptionalError(errptr, b->rep.Merge(column_family->rep, Slice(key, klen),
+                                         Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_mergev(rocksdb_writebatch_t* b, int num_keys,
                                const char* const* keys_list,
                                const size_t* keys_list_sizes, int num_values,
                                const char* const* values_list,
-                               const size_t* values_list_sizes, char** errptr) {
+                               const size_t* values_list_sizes) {
+  rocksdb_writebatch_mergev_checked(b, num_keys, keys_list, keys_list_sizes,
+                                    num_values, values_list, values_list_sizes,
+                                    nullptr);
+}
+
+void rocksdb_writebatch_mergev_checked(rocksdb_writebatch_t* b, int num_keys,
+                                       const char* const* keys_list,
+                                       const size_t* keys_list_sizes,
+                                       int num_values,
+                                       const char* const* values_list,
+                                       const size_t* values_list_sizes,
+                                       char** errptr) {
   std::vector<Slice> key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
@@ -4426,7 +4530,8 @@ void rocksdb_writebatch_mergev(rocksdb_writebatch_t* b, int num_keys,
   for (int i = 0; i < num_values; i++) {
     value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
   }
-  SaveError(errptr, b->rep.Merge(SliceParts(key_slices.data(), num_keys),
+  SaveOptionalError(errptr,
+                    b->rep.Merge(SliceParts(key_slices.data(), num_keys),
                                  SliceParts(value_slices.data(), num_values)));
 }
 
@@ -4435,8 +4540,17 @@ void rocksdb_writebatch_mergev_cf(rocksdb_writebatch_t* b,
                                   int num_keys, const char* const* keys_list,
                                   const size_t* keys_list_sizes, int num_values,
                                   const char* const* values_list,
-                                  const size_t* values_list_sizes,
-                                  char** errptr) {
+                                  const size_t* values_list_sizes) {
+  rocksdb_writebatch_mergev_cf_checked(b, column_family, num_keys, keys_list,
+                                       keys_list_sizes, num_values, values_list,
+                                       values_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_mergev_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
+    int num_values, const char* const* values_list,
+    const size_t* values_list_sizes, char** errptr) {
   std::vector<Slice> key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
@@ -4445,53 +4559,106 @@ void rocksdb_writebatch_mergev_cf(rocksdb_writebatch_t* b,
   for (int i = 0; i < num_values; i++) {
     value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
   }
-  SaveError(errptr, b->rep.Merge(column_family->rep,
-                                 SliceParts(key_slices.data(), num_keys),
-                                 SliceParts(value_slices.data(), num_values)));
+  SaveOptionalError(
+      errptr,
+      b->rep.Merge(column_family->rep, SliceParts(key_slices.data(), num_keys),
+                   SliceParts(value_slices.data(), num_values)));
 }
 
 void rocksdb_writebatch_singledelete(rocksdb_writebatch_t* b, const char* key,
-                                     size_t klen, char** errptr) {
-  SaveError(errptr, b->rep.SingleDelete(Slice(key, klen)));
+                                     size_t klen) {
+  rocksdb_writebatch_singledelete_checked(b, key, klen, nullptr);
+}
+
+void rocksdb_writebatch_singledelete_checked(rocksdb_writebatch_t* b,
+                                             const char* key, size_t klen,
+                                             char** errptr) {
+  SaveOptionalError(errptr, b->rep.SingleDelete(Slice(key, klen)));
 }
 
 void rocksdb_writebatch_delete_cf(rocksdb_writebatch_t* b,
                                   rocksdb_column_family_handle_t* column_family,
-                                  const char* key, size_t klen, char** errptr) {
-  SaveError(errptr, b->rep.Delete(column_family->rep, Slice(key, klen)));
+                                  const char* key, size_t klen) {
+  rocksdb_writebatch_delete_cf_checked(b, column_family, key, klen, nullptr);
+}
+
+void rocksdb_writebatch_delete_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, char** errptr) {
+  SaveOptionalError(errptr,
+                    b->rep.Delete(column_family->rep, Slice(key, klen)));
 }
 
 void rocksdb_writebatch_delete_cf_with_ts(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* ts, size_t tslen) {
+  rocksdb_writebatch_delete_cf_with_ts_checked(b, column_family, key, klen, ts,
+                                               tslen, nullptr);
+}
+
+void rocksdb_writebatch_delete_cf_with_ts_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* ts, size_t tslen, char** errptr) {
-  SaveError(errptr, b->rep.Delete(column_family->rep, Slice(key, klen),
-                                  Slice(ts, tslen)));
+  SaveOptionalError(errptr, b->rep.Delete(column_family->rep, Slice(key, klen),
+                                          Slice(ts, tslen)));
 }
 
 void rocksdb_writebatch_singledelete_cf(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen) {
+  rocksdb_writebatch_singledelete_cf_checked(b, column_family, key, klen,
+                                             nullptr);
+}
+
+void rocksdb_writebatch_singledelete_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, char** errptr) {
-  SaveError(errptr, b->rep.SingleDelete(column_family->rep, Slice(key, klen)));
+  SaveOptionalError(errptr,
+                    b->rep.SingleDelete(column_family->rep, Slice(key, klen)));
 }
 
 void rocksdb_writebatch_singledelete_cf_with_ts(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* ts, size_t tslen) {
+  rocksdb_writebatch_singledelete_cf_with_ts_checked(b, column_family, key,
+                                                     klen, ts, tslen, nullptr);
+}
+
+void rocksdb_writebatch_singledelete_cf_with_ts_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* ts, size_t tslen, char** errptr) {
-  SaveError(errptr, b->rep.SingleDelete(column_family->rep, Slice(key, klen),
+  SaveOptionalError(errptr,
+                    b->rep.SingleDelete(column_family->rep, Slice(key, klen),
                                         Slice(ts, tslen)));
 }
 
 void rocksdb_writebatch_deletev(rocksdb_writebatch_t* b, int num_keys,
                                 const char* const* keys_list,
-                                const size_t* keys_list_sizes, char** errptr) {
+                                const size_t* keys_list_sizes) {
+  rocksdb_writebatch_deletev_checked(b, num_keys, keys_list, keys_list_sizes,
+                                     nullptr);
+}
+
+void rocksdb_writebatch_deletev_checked(rocksdb_writebatch_t* b, int num_keys,
+                                        const char* const* keys_list,
+                                        const size_t* keys_list_sizes,
+                                        char** errptr) {
   std::vector<Slice> key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
   }
-  SaveError(errptr, b->rep.Delete(SliceParts(key_slices.data(), num_keys)));
+  SaveOptionalError(errptr,
+                    b->rep.Delete(SliceParts(key_slices.data(), num_keys)));
 }
 
 void rocksdb_writebatch_deletev_cf(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes) {
+  rocksdb_writebatch_deletev_cf_checked(b, column_family, num_keys, keys_list,
+                                        keys_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_deletev_cf_checked(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     char** errptr) {
@@ -4499,45 +4666,80 @@ void rocksdb_writebatch_deletev_cf(
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
   }
-  SaveError(errptr, b->rep.Delete(column_family->rep,
+  SaveOptionalError(errptr,
+                    b->rep.Delete(column_family->rep,
                                   SliceParts(key_slices.data(), num_keys)));
 }
 
 void rocksdb_writebatch_delete_range(rocksdb_writebatch_t* b,
                                      const char* start_key,
                                      size_t start_key_len, const char* end_key,
-                                     size_t end_key_len, char** errptr) {
-  SaveError(errptr, b->rep.DeleteRange(Slice(start_key, start_key_len),
-                                       Slice(end_key, end_key_len)));
+                                     size_t end_key_len) {
+  rocksdb_writebatch_delete_range_checked(b, start_key, start_key_len, end_key,
+                                          end_key_len, nullptr);
+}
+
+void rocksdb_writebatch_delete_range_checked(
+    rocksdb_writebatch_t* b, const char* start_key, size_t start_key_len,
+    const char* end_key, size_t end_key_len, char** errptr) {
+  SaveOptionalError(errptr, b->rep.DeleteRange(Slice(start_key, start_key_len),
+                                               Slice(end_key, end_key_len)));
 }
 
 void rocksdb_writebatch_delete_range_cf(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* start_key, size_t start_key_len, const char* end_key,
+    size_t end_key_len) {
+  rocksdb_writebatch_delete_range_cf_checked(b, column_family, start_key,
+                                             start_key_len, end_key,
+                                             end_key_len, nullptr);
+}
+
+void rocksdb_writebatch_delete_range_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* start_key, size_t start_key_len, const char* end_key,
     size_t end_key_len, char** errptr) {
-  SaveError(errptr, b->rep.DeleteRange(column_family->rep,
-                                       Slice(start_key, start_key_len),
-                                       Slice(end_key, end_key_len)));
+  SaveOptionalError(errptr, b->rep.DeleteRange(column_family->rep,
+                                               Slice(start_key, start_key_len),
+                                               Slice(end_key, end_key_len)));
 }
 
 void rocksdb_writebatch_delete_rangev(rocksdb_writebatch_t* b, int num_keys,
                                       const char* const* start_keys_list,
                                       const size_t* start_keys_list_sizes,
                                       const char* const* end_keys_list,
-                                      const size_t* end_keys_list_sizes,
-                                      char** errptr) {
+                                      const size_t* end_keys_list_sizes) {
+  rocksdb_writebatch_delete_rangev_checked(b, num_keys, start_keys_list,
+                                           start_keys_list_sizes, end_keys_list,
+                                           end_keys_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_delete_rangev_checked(
+    rocksdb_writebatch_t* b, int num_keys, const char* const* start_keys_list,
+    const size_t* start_keys_list_sizes, const char* const* end_keys_list,
+    const size_t* end_keys_list_sizes, char** errptr) {
   std::vector<Slice> start_key_slices(num_keys);
   std::vector<Slice> end_key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     start_key_slices[i] = Slice(start_keys_list[i], start_keys_list_sizes[i]);
     end_key_slices[i] = Slice(end_keys_list[i], end_keys_list_sizes[i]);
   }
-  SaveError(errptr,
-            b->rep.DeleteRange(SliceParts(start_key_slices.data(), num_keys),
-                               SliceParts(end_key_slices.data(), num_keys)));
+  SaveOptionalError(
+      errptr, b->rep.DeleteRange(SliceParts(start_key_slices.data(), num_keys),
+                                 SliceParts(end_key_slices.data(), num_keys)));
 }
 
 void rocksdb_writebatch_delete_rangev_cf(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* start_keys_list,
+    const size_t* start_keys_list_sizes, const char* const* end_keys_list,
+    const size_t* end_keys_list_sizes) {
+  rocksdb_writebatch_delete_rangev_cf_checked(
+      b, column_family, num_keys, start_keys_list, start_keys_list_sizes,
+      end_keys_list, end_keys_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_delete_rangev_cf_checked(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* start_keys_list,
     const size_t* start_keys_list_sizes, const char* const* end_keys_list,
@@ -4548,10 +4750,10 @@ void rocksdb_writebatch_delete_rangev_cf(
     start_key_slices[i] = Slice(start_keys_list[i], start_keys_list_sizes[i]);
     end_key_slices[i] = Slice(end_keys_list[i], end_keys_list_sizes[i]);
   }
-  SaveError(errptr,
-            b->rep.DeleteRange(column_family->rep,
-                               SliceParts(start_key_slices.data(), num_keys),
-                               SliceParts(end_key_slices.data(), num_keys)));
+  SaveOptionalError(
+      errptr, b->rep.DeleteRange(column_family->rep,
+                                 SliceParts(start_key_slices.data(), num_keys),
+                                 SliceParts(end_key_slices.data(), num_keys)));
 }
 
 class H : public WriteBatch::Handler {
@@ -4559,7 +4761,7 @@ class H : public WriteBatch::Handler {
   void* state_;
   void (*put_)(void*, const char* k, size_t klen, const char* v, size_t vlen);
   void (*deleted_)(void*, const char* k, size_t klen);
-  void (*log_data_)(void*, const char* blob, size_t blob_len);
+  void (*log_data_)(void*, const char* blob, size_t blob_len) = nullptr;
 
   void Put(const Slice& key, const Slice& value) override {
     (*put_)(state_, key.data(), key.size(), value.data(), value.size());
@@ -4619,7 +4821,7 @@ void rocksdb_writebatch_iterate(rocksdb_writebatch_t* b, void* state,
   handler.put_ = put;
   handler.deleted_ = deleted;
   handler.log_data_ = nullptr;
-  b->rep.Iterate(&handler);
+  (void)b->rep.Iterate(&handler).ok();
 }
 
 void rocksdb_writebatch_iterate_ld(
@@ -4632,7 +4834,7 @@ void rocksdb_writebatch_iterate_ld(
   handler.put_ = put;
   handler.deleted_ = deleted;
   handler.log_data_ = log_data;
-  b->rep.Iterate(&handler);
+  (void)b->rep.Iterate(&handler).ok();
 }
 
 void rocksdb_writebatch_iterate_cf(
@@ -4648,7 +4850,7 @@ void rocksdb_writebatch_iterate_cf(
   handler.deleted_cf_ = deleted_cf;
   handler.merge_cf_ = merge_cf;
   handler.log_data_ = nullptr;
-  b->rep.Iterate(&handler);
+  (void)b->rep.Iterate(&handler).ok();
 }
 
 void rocksdb_writebatch_iterate_cf_ld(
@@ -4665,7 +4867,7 @@ void rocksdb_writebatch_iterate_cf_ld(
   handler.deleted_cf_ = deleted_cf;
   handler.merge_cf_ = merge_cf;
   handler.log_data_ = log_data;
-  b->rep.Iterate(&handler);
+  (void)b->rep.Iterate(&handler).ok();
 }
 
 const char* rocksdb_writebatch_data(rocksdb_writebatch_t* b, size_t* size) {
@@ -4729,25 +4931,47 @@ int rocksdb_writebatch_wi_count(rocksdb_writebatch_wi_t* b) {
 }
 
 void rocksdb_writebatch_wi_put(rocksdb_writebatch_wi_t* b, const char* key,
-                               size_t klen, const char* val, size_t vlen,
-                               char** errptr) {
-  SaveError(errptr, b->rep->Put(Slice(key, klen), Slice(val, vlen)));
+                               size_t klen, const char* val, size_t vlen) {
+  rocksdb_writebatch_wi_put_checked(b, key, klen, val, vlen, nullptr);
+}
+
+void rocksdb_writebatch_wi_put_checked(rocksdb_writebatch_wi_t* b,
+                                       const char* key, size_t klen,
+                                       const char* val, size_t vlen,
+                                       char** errptr) {
+  SaveOptionalError(errptr, b->rep->Put(Slice(key, klen), Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_wi_put_cf(rocksdb_writebatch_wi_t* b,
                                   rocksdb_column_family_handle_t* column_family,
                                   const char* key, size_t klen, const char* val,
-                                  size_t vlen, char** errptr) {
-  SaveError(errptr, b->rep->Put(column_family->rep, Slice(key, klen),
-                                Slice(val, vlen)));
+                                  size_t vlen) {
+  rocksdb_writebatch_wi_put_cf_checked(b, column_family, key, klen, val, vlen,
+                                       nullptr);
+}
+
+void rocksdb_writebatch_wi_put_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* val, size_t vlen, char** errptr) {
+  SaveOptionalError(errptr, b->rep->Put(column_family->rep, Slice(key, klen),
+                                        Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_wi_putv(rocksdb_writebatch_wi_t* b, int num_keys,
                                 const char* const* keys_list,
                                 const size_t* keys_list_sizes, int num_values,
                                 const char* const* values_list,
-                                const size_t* values_list_sizes,
-                                char** errptr) {
+                                const size_t* values_list_sizes) {
+  rocksdb_writebatch_wi_putv_checked(b, num_keys, keys_list, keys_list_sizes,
+                                     num_values, values_list, values_list_sizes,
+                                     nullptr);
+}
+
+void rocksdb_writebatch_wi_putv_checked(
+    rocksdb_writebatch_wi_t* b, int num_keys, const char* const* keys_list,
+    const size_t* keys_list_sizes, int num_values,
+    const char* const* values_list, const size_t* values_list_sizes,
+    char** errptr) {
   std::vector<Slice> key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
@@ -4756,7 +4980,8 @@ void rocksdb_writebatch_wi_putv(rocksdb_writebatch_wi_t* b, int num_keys,
   for (int i = 0; i < num_values; i++) {
     value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
   }
-  SaveError(errptr, b->rep->Put(SliceParts(key_slices.data(), num_keys),
+  SaveOptionalError(errptr,
+                    b->rep->Put(SliceParts(key_slices.data(), num_keys),
                                 SliceParts(value_slices.data(), num_values)));
 }
 
@@ -4764,52 +4989,13 @@ void rocksdb_writebatch_wi_putv_cf(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     int num_values, const char* const* values_list,
-    const size_t* values_list_sizes, char** errptr) {
-  std::vector<Slice> key_slices(num_keys);
-  for (int i = 0; i < num_keys; i++) {
-    key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
-  }
-  std::vector<Slice> value_slices(num_values);
-  for (int i = 0; i < num_values; i++) {
-    value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
-  }
-  SaveError(errptr, b->rep->Put(column_family->rep,
-                                SliceParts(key_slices.data(), num_keys),
-                                SliceParts(value_slices.data(), num_values)));
+    const size_t* values_list_sizes) {
+  rocksdb_writebatch_wi_putv_cf_checked(
+      b, column_family, num_keys, keys_list, keys_list_sizes, num_values,
+      values_list, values_list_sizes, nullptr);
 }
 
-void rocksdb_writebatch_wi_merge(rocksdb_writebatch_wi_t* b, const char* key,
-                                 size_t klen, const char* val, size_t vlen,
-                                 char** errptr) {
-  SaveError(errptr, b->rep->Merge(Slice(key, klen), Slice(val, vlen)));
-}
-
-void rocksdb_writebatch_wi_merge_cf(
-    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
-    const char* key, size_t klen, const char* val, size_t vlen, char** errptr) {
-  SaveError(errptr, b->rep->Merge(column_family->rep, Slice(key, klen),
-                                  Slice(val, vlen)));
-}
-
-void rocksdb_writebatch_wi_mergev(rocksdb_writebatch_wi_t* b, int num_keys,
-                                  const char* const* keys_list,
-                                  const size_t* keys_list_sizes, int num_values,
-                                  const char* const* values_list,
-                                  const size_t* values_list_sizes,
-                                  char** errptr) {
-  std::vector<Slice> key_slices(num_keys);
-  for (int i = 0; i < num_keys; i++) {
-    key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
-  }
-  std::vector<Slice> value_slices(num_values);
-  for (int i = 0; i < num_values; i++) {
-    value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
-  }
-  SaveError(errptr, b->rep->Merge(SliceParts(key_slices.data(), num_keys),
-                                  SliceParts(value_slices.data(), num_values)));
-}
-
-void rocksdb_writebatch_wi_mergev_cf(
+void rocksdb_writebatch_wi_putv_cf_checked(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     int num_values, const char* const* values_list,
@@ -4822,46 +5008,172 @@ void rocksdb_writebatch_wi_mergev_cf(
   for (int i = 0; i < num_values; i++) {
     value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
   }
-  SaveError(errptr, b->rep->Merge(column_family->rep,
-                                  SliceParts(key_slices.data(), num_keys),
-                                  SliceParts(value_slices.data(), num_values)));
+  SaveOptionalError(
+      errptr,
+      b->rep->Put(column_family->rep, SliceParts(key_slices.data(), num_keys),
+                  SliceParts(value_slices.data(), num_values)));
 }
 
-void rocksdb_writebatch_wi_delete(rocksdb_writebatch_wi_t* b, const char* key,
-                                  size_t klen, char** errptr) {
-  SaveError(errptr, b->rep->Delete(Slice(key, klen)));
+void rocksdb_writebatch_wi_merge(rocksdb_writebatch_wi_t* b, const char* key,
+                                 size_t klen, const char* val, size_t vlen) {
+  rocksdb_writebatch_wi_merge_checked(b, key, klen, val, vlen, nullptr);
 }
 
-void rocksdb_writebatch_wi_singledelete(rocksdb_writebatch_wi_t* b,
-                                        const char* key, size_t klen,
-                                        char** errptr) {
-  SaveError(errptr, b->rep->SingleDelete(Slice(key, klen)));
+void rocksdb_writebatch_wi_merge_checked(rocksdb_writebatch_wi_t* b,
+                                         const char* key, size_t klen,
+                                         const char* val, size_t vlen,
+                                         char** errptr) {
+  SaveOptionalError(errptr, b->rep->Merge(Slice(key, klen), Slice(val, vlen)));
 }
 
-void rocksdb_writebatch_wi_delete_cf(
+void rocksdb_writebatch_wi_merge_cf(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
-    const char* key, size_t klen, char** errptr) {
-  SaveError(errptr, b->rep->Delete(column_family->rep, Slice(key, klen)));
+    const char* key, size_t klen, const char* val, size_t vlen) {
+  rocksdb_writebatch_wi_merge_cf_checked(b, column_family, key, klen, val, vlen,
+                                         nullptr);
 }
 
-void rocksdb_writebatch_wi_singledelete_cf(
+void rocksdb_writebatch_wi_merge_cf_checked(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
-    const char* key, size_t klen, char** errptr) {
-  SaveError(errptr, b->rep->SingleDelete(column_family->rep, Slice(key, klen)));
+    const char* key, size_t klen, const char* val, size_t vlen, char** errptr) {
+  SaveOptionalError(errptr, b->rep->Merge(column_family->rep, Slice(key, klen),
+                                          Slice(val, vlen)));
 }
 
-void rocksdb_writebatch_wi_deletev(rocksdb_writebatch_wi_t* b, int num_keys,
-                                   const char* const* keys_list,
-                                   const size_t* keys_list_sizes,
-                                   char** errptr) {
+void rocksdb_writebatch_wi_mergev(rocksdb_writebatch_wi_t* b, int num_keys,
+                                  const char* const* keys_list,
+                                  const size_t* keys_list_sizes, int num_values,
+                                  const char* const* values_list,
+                                  const size_t* values_list_sizes) {
+  rocksdb_writebatch_wi_mergev_checked(b, num_keys, keys_list, keys_list_sizes,
+                                       num_values, values_list,
+                                       values_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_wi_mergev_checked(
+    rocksdb_writebatch_wi_t* b, int num_keys, const char* const* keys_list,
+    const size_t* keys_list_sizes, int num_values,
+    const char* const* values_list, const size_t* values_list_sizes,
+    char** errptr) {
   std::vector<Slice> key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
   }
-  SaveError(errptr, b->rep->Delete(SliceParts(key_slices.data(), num_keys)));
+  std::vector<Slice> value_slices(num_values);
+  for (int i = 0; i < num_values; i++) {
+    value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
+  }
+  SaveOptionalError(errptr,
+                    b->rep->Merge(SliceParts(key_slices.data(), num_keys),
+                                  SliceParts(value_slices.data(), num_values)));
+}
+
+void rocksdb_writebatch_wi_mergev_cf(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
+    int num_values, const char* const* values_list,
+    const size_t* values_list_sizes) {
+  rocksdb_writebatch_wi_mergev_cf_checked(
+      b, column_family, num_keys, keys_list, keys_list_sizes, num_values,
+      values_list, values_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_wi_mergev_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
+    int num_values, const char* const* values_list,
+    const size_t* values_list_sizes, char** errptr) {
+  std::vector<Slice> key_slices(num_keys);
+  for (int i = 0; i < num_keys; i++) {
+    key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
+  }
+  std::vector<Slice> value_slices(num_values);
+  for (int i = 0; i < num_values; i++) {
+    value_slices[i] = Slice(values_list[i], values_list_sizes[i]);
+  }
+  SaveOptionalError(
+      errptr,
+      b->rep->Merge(column_family->rep, SliceParts(key_slices.data(), num_keys),
+                    SliceParts(value_slices.data(), num_values)));
+}
+
+void rocksdb_writebatch_wi_delete(rocksdb_writebatch_wi_t* b, const char* key,
+                                  size_t klen) {
+  rocksdb_writebatch_wi_delete_checked(b, key, klen, nullptr);
+}
+
+void rocksdb_writebatch_wi_delete_checked(rocksdb_writebatch_wi_t* b,
+                                          const char* key, size_t klen,
+                                          char** errptr) {
+  SaveOptionalError(errptr, b->rep->Delete(Slice(key, klen)));
+}
+
+void rocksdb_writebatch_wi_singledelete(rocksdb_writebatch_wi_t* b,
+                                        const char* key, size_t klen) {
+  rocksdb_writebatch_wi_singledelete_checked(b, key, klen, nullptr);
+}
+
+void rocksdb_writebatch_wi_singledelete_checked(rocksdb_writebatch_wi_t* b,
+                                                const char* key, size_t klen,
+                                                char** errptr) {
+  SaveOptionalError(errptr, b->rep->SingleDelete(Slice(key, klen)));
+}
+
+void rocksdb_writebatch_wi_delete_cf(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen) {
+  rocksdb_writebatch_wi_delete_cf_checked(b, column_family, key, klen, nullptr);
+}
+
+void rocksdb_writebatch_wi_delete_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, char** errptr) {
+  SaveOptionalError(errptr,
+                    b->rep->Delete(column_family->rep, Slice(key, klen)));
+}
+
+void rocksdb_writebatch_wi_singledelete_cf(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen) {
+  rocksdb_writebatch_wi_singledelete_cf_checked(b, column_family, key, klen,
+                                                nullptr);
+}
+
+void rocksdb_writebatch_wi_singledelete_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, char** errptr) {
+  SaveOptionalError(errptr,
+                    b->rep->SingleDelete(column_family->rep, Slice(key, klen)));
+}
+
+void rocksdb_writebatch_wi_deletev(rocksdb_writebatch_wi_t* b, int num_keys,
+                                   const char* const* keys_list,
+                                   const size_t* keys_list_sizes) {
+  rocksdb_writebatch_wi_deletev_checked(b, num_keys, keys_list, keys_list_sizes,
+                                        nullptr);
+}
+
+void rocksdb_writebatch_wi_deletev_checked(rocksdb_writebatch_wi_t* b,
+                                           int num_keys,
+                                           const char* const* keys_list,
+                                           const size_t* keys_list_sizes,
+                                           char** errptr) {
+  std::vector<Slice> key_slices(num_keys);
+  for (int i = 0; i < num_keys; i++) {
+    key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
+  }
+  SaveOptionalError(errptr,
+                    b->rep->Delete(SliceParts(key_slices.data(), num_keys)));
 }
 
 void rocksdb_writebatch_wi_deletev_cf(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes) {
+  rocksdb_writebatch_wi_deletev_cf_checked(b, column_family, num_keys,
+                                           keys_list, keys_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_wi_deletev_cf_checked(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     char** errptr) {
@@ -4869,26 +5181,43 @@ void rocksdb_writebatch_wi_deletev_cf(
   for (int i = 0; i < num_keys; i++) {
     key_slices[i] = Slice(keys_list[i], keys_list_sizes[i]);
   }
-  SaveError(errptr, b->rep->Delete(column_family->rep,
+  SaveOptionalError(errptr,
+                    b->rep->Delete(column_family->rep,
                                    SliceParts(key_slices.data(), num_keys)));
 }
 
 void rocksdb_writebatch_wi_delete_range(rocksdb_writebatch_wi_t* b,
                                         const char* start_key,
                                         size_t start_key_len,
-                                        const char* end_key, size_t end_key_len,
-                                        char** errptr) {
-  SaveError(errptr, b->rep->DeleteRange(Slice(start_key, start_key_len),
-                                        Slice(end_key, end_key_len)));
+                                        const char* end_key,
+                                        size_t end_key_len) {
+  rocksdb_writebatch_wi_delete_range_checked(b, start_key, start_key_len,
+                                             end_key, end_key_len, nullptr);
+}
+
+void rocksdb_writebatch_wi_delete_range_checked(
+    rocksdb_writebatch_wi_t* b, const char* start_key, size_t start_key_len,
+    const char* end_key, size_t end_key_len, char** errptr) {
+  SaveOptionalError(errptr, b->rep->DeleteRange(Slice(start_key, start_key_len),
+                                                Slice(end_key, end_key_len)));
 }
 
 void rocksdb_writebatch_wi_delete_range_cf(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     const char* start_key, size_t start_key_len, const char* end_key,
+    size_t end_key_len) {
+  rocksdb_writebatch_wi_delete_range_cf_checked(b, column_family, start_key,
+                                                start_key_len, end_key,
+                                                end_key_len, nullptr);
+}
+
+void rocksdb_writebatch_wi_delete_range_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* start_key, size_t start_key_len, const char* end_key,
     size_t end_key_len, char** errptr) {
-  SaveError(errptr, b->rep->DeleteRange(column_family->rep,
-                                        Slice(start_key, start_key_len),
-                                        Slice(end_key, end_key_len)));
+  SaveOptionalError(errptr, b->rep->DeleteRange(column_family->rep,
+                                                Slice(start_key, start_key_len),
+                                                Slice(end_key, end_key_len)));
 }
 
 void rocksdb_writebatch_wi_delete_rangev(rocksdb_writebatch_wi_t* b,
@@ -4896,20 +5225,39 @@ void rocksdb_writebatch_wi_delete_rangev(rocksdb_writebatch_wi_t* b,
                                          const char* const* start_keys_list,
                                          const size_t* start_keys_list_sizes,
                                          const char* const* end_keys_list,
-                                         const size_t* end_keys_list_sizes,
-                                         char** errptr) {
+                                         const size_t* end_keys_list_sizes) {
+  rocksdb_writebatch_wi_delete_rangev_checked(
+      b, num_keys, start_keys_list, start_keys_list_sizes, end_keys_list,
+      end_keys_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_wi_delete_rangev_checked(
+    rocksdb_writebatch_wi_t* b, int num_keys,
+    const char* const* start_keys_list, const size_t* start_keys_list_sizes,
+    const char* const* end_keys_list, const size_t* end_keys_list_sizes,
+    char** errptr) {
   std::vector<Slice> start_key_slices(num_keys);
   std::vector<Slice> end_key_slices(num_keys);
   for (int i = 0; i < num_keys; i++) {
     start_key_slices[i] = Slice(start_keys_list[i], start_keys_list_sizes[i]);
     end_key_slices[i] = Slice(end_keys_list[i], end_keys_list_sizes[i]);
   }
-  SaveError(errptr,
-            b->rep->DeleteRange(SliceParts(start_key_slices.data(), num_keys),
-                                SliceParts(end_key_slices.data(), num_keys)));
+  SaveOptionalError(
+      errptr, b->rep->DeleteRange(SliceParts(start_key_slices.data(), num_keys),
+                                  SliceParts(end_key_slices.data(), num_keys)));
 }
 
 void rocksdb_writebatch_wi_delete_rangev_cf(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* start_keys_list,
+    const size_t* start_keys_list_sizes, const char* const* end_keys_list,
+    const size_t* end_keys_list_sizes) {
+  rocksdb_writebatch_wi_delete_rangev_cf_checked(
+      b, column_family, num_keys, start_keys_list, start_keys_list_sizes,
+      end_keys_list, end_keys_list_sizes, nullptr);
+}
+
+void rocksdb_writebatch_wi_delete_rangev_cf_checked(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* start_keys_list,
     const size_t* start_keys_list_sizes, const char* const* end_keys_list,
@@ -4920,16 +5268,21 @@ void rocksdb_writebatch_wi_delete_rangev_cf(
     start_key_slices[i] = Slice(start_keys_list[i], start_keys_list_sizes[i]);
     end_key_slices[i] = Slice(end_keys_list[i], end_keys_list_sizes[i]);
   }
-  SaveError(errptr,
-            b->rep->DeleteRange(column_family->rep,
-                                SliceParts(start_key_slices.data(), num_keys),
-                                SliceParts(end_key_slices.data(), num_keys)));
+  SaveOptionalError(
+      errptr, b->rep->DeleteRange(column_family->rep,
+                                  SliceParts(start_key_slices.data(), num_keys),
+                                  SliceParts(end_key_slices.data(), num_keys)));
 }
 
 void rocksdb_writebatch_wi_put_log_data(rocksdb_writebatch_wi_t* b,
-                                        const char* blob, size_t len,
-                                        char** errptr) {
-  SaveError(errptr, b->rep->PutLogData(Slice(blob, len)));
+                                        const char* blob, size_t len) {
+  rocksdb_writebatch_wi_put_log_data_checked(b, blob, len, nullptr);
+}
+
+void rocksdb_writebatch_wi_put_log_data_checked(rocksdb_writebatch_wi_t* b,
+                                                const char* blob, size_t len,
+                                                char** errptr) {
+  SaveOptionalError(errptr, b->rep->PutLogData(Slice(blob, len)));
 }
 
 void rocksdb_writebatch_wi_iterate(
@@ -4940,7 +5293,7 @@ void rocksdb_writebatch_wi_iterate(
   handler.state_ = state;
   handler.put_ = put;
   handler.deleted_ = deleted;
-  b->rep->GetWriteBatch()->Iterate(&handler);
+  (void)b->rep->GetWriteBatch()->Iterate(&handler).ok();
 }
 
 const char* rocksdb_writebatch_wi_data(rocksdb_writebatch_wi_t* b,
@@ -6226,11 +6579,6 @@ void rocksdb_reset_status(rocksdb_status_ptr_t* status_ptr) {
   *ptr = Status::OK();
 }
 
-uint64_t rocksdb_table_properties_external_sst_file_global_seqno_offset(
-    const rocksdb_table_properties_t* /*props*/) {
-  return 0;
-}
-
 unsigned char rocksdb_table_properties_has_key_largest_seqno(
     const rocksdb_table_properties_t* props) {
   return props->rep.HasKeyLargestSeqno();
@@ -6311,7 +6659,13 @@ const char* rocksdb_table_properties_readable_properties_value_at(
   return it->second.data();
 }
 
-const rocksdb_tableproperties_t* rocksdb_flushjobinfo_table_properties(
+const rocksdb_table_properties_t* rocksdb_flushjobinfo_table_properties(
+    const rocksdb_flushjobinfo_t* info) {
+  return reinterpret_cast<const rocksdb_table_properties_t*>(
+      &info->rep.table_properties);
+}
+
+const rocksdb_tableproperties_t* rocksdb_flushjobinfo_tableproperties(
     const rocksdb_flushjobinfo_t* info) {
   if (info == nullptr) {
     return nullptr;
@@ -6466,8 +6820,15 @@ const rocksdb_compaction_job_stats_t* rocksdb_subcompactionjobinfo_stats(
 
 /* ExternalFileIngestionInfo */
 
-const rocksdb_tableproperties_t*
+const rocksdb_table_properties_t*
 rocksdb_externalfileingestioninfo_table_properties(
+    const rocksdb_externalfileingestioninfo_t* info) {
+  return reinterpret_cast<const rocksdb_table_properties_t*>(
+      &info->rep.table_properties);
+}
+
+const rocksdb_tableproperties_t*
+rocksdb_externalfileingestioninfo_tableproperties(
     const rocksdb_externalfileingestioninfo_t* info) {
   if (info == nullptr) {
     return nullptr;
@@ -6611,7 +6972,7 @@ struct rocksdb_eventlistener_t : public EventListener {
                                      const rocksdb_subcompactionjobinfo_t*){};
   void (*on_external_file_ingested)(
       void*, rocksdb_t*, const rocksdb_externalfileingestioninfo_t*){};
-  void (*on_background_error)(void*, uint32_t, const char*){};
+  on_background_error_cb on_background_error{};
   void (*on_stall_conditions_changed)(void*, const rocksdb_writestallinfo_t*){};
   void (*on_memtable_sealed)(void*, const rocksdb_memtableinfo_t*){};
 
@@ -6623,18 +6984,27 @@ struct rocksdb_eventlistener_t : public EventListener {
   rocksdb_eventlistener_t& operator=(rocksdb_eventlistener_t&&) = delete;
 
   void OnFlushBegin(DB* db, const FlushJobInfo& info) override {
+    if (on_flush_begin == nullptr) {
+      return;
+    }
     rocksdb_t c_db = {db};
     on_flush_begin(state_, &c_db,
                    reinterpret_cast<const rocksdb_flushjobinfo_t*>(&info));
   }
 
   void OnFlushCompleted(DB* db, const FlushJobInfo& info) override {
+    if (on_flush_completed == nullptr) {
+      return;
+    }
     rocksdb_t c_db = {db};
     on_flush_completed(state_, &c_db,
                        reinterpret_cast<const rocksdb_flushjobinfo_t*>(&info));
   }
 
   void OnCompactionBegin(DB* db, const CompactionJobInfo& info) override {
+    if (on_compaction_begin == nullptr) {
+      return;
+    }
     rocksdb_t c_db = {db};
     on_compaction_begin(
         state_, &c_db,
@@ -6642,6 +7012,9 @@ struct rocksdb_eventlistener_t : public EventListener {
   }
 
   void OnCompactionCompleted(DB* db, const CompactionJobInfo& info) override {
+    if (on_compaction_completed == nullptr) {
+      return;
+    }
     rocksdb_t c_db = {db};
     on_compaction_completed(
         state_, &c_db,
@@ -6649,17 +7022,26 @@ struct rocksdb_eventlistener_t : public EventListener {
   }
 
   void OnSubcompactionBegin(const SubcompactionJobInfo& info) override {
+    if (on_subcompaction_begin == nullptr) {
+      return;
+    }
     on_subcompaction_begin(
         state_, reinterpret_cast<const rocksdb_subcompactionjobinfo_t*>(&info));
   }
 
   void OnSubcompactionCompleted(const SubcompactionJobInfo& info) override {
+    if (on_subcompaction_completed == nullptr) {
+      return;
+    }
     on_subcompaction_completed(
         state_, reinterpret_cast<const rocksdb_subcompactionjobinfo_t*>(&info));
   }
 
   void OnExternalFileIngested(DB* db,
                               const ExternalFileIngestionInfo& info) override {
+    if (on_external_file_ingested == nullptr) {
+      return;
+    }
     rocksdb_t c_db = {db};
     on_external_file_ingested(
         state_, &c_db,
@@ -6668,25 +7050,34 @@ struct rocksdb_eventlistener_t : public EventListener {
 
   void OnBackgroundError(BackgroundErrorReason reason,
                          Status* status) override {
-    char* err = nullptr;
-    SaveError(&err, *status);
-    on_background_error(state_, static_cast<uint32_t>(reason), err);
-    if (err != nullptr) {
-      free(err);
+    if (on_background_error != nullptr) {
+      rocksdb_status_ptr_t borrowed_status{status};
+      on_background_error(state_, static_cast<uint32_t>(reason),
+                          &borrowed_status);
     }
   }
 
   void OnStallConditionsChanged(const WriteStallInfo& info) override {
+    if (on_stall_conditions_changed == nullptr) {
+      return;
+    }
     on_stall_conditions_changed(
         state_, reinterpret_cast<const rocksdb_writestallinfo_t*>(&info));
   }
 
   void OnMemTableSealed(const MemTableInfo& info) override {
+    if (on_memtable_sealed == nullptr) {
+      return;
+    }
     on_memtable_sealed(state_,
                        reinterpret_cast<const rocksdb_memtableinfo_t*>(&info));
   }
 
-  ~rocksdb_eventlistener_t() override { destructor_(state_); }
+  ~rocksdb_eventlistener_t() override {
+    if (destructor_ != nullptr) {
+      destructor_(state_);
+    }
+  }
 };
 
 rocksdb_eventlistener_t* rocksdb_eventlistener_create(
@@ -8273,8 +8664,15 @@ const char* rocksdb_readoptions_get_request_id(rocksdb_readoptions_t* opt,
   return opt->rep.request_id->data();
 }
 
-void rocksdb_readoptions_set_table_filter(rocksdb_readoptions_t* opt,
-                                          rocksdb_table_filter_t* filter) {
+void rocksdb_readoptions_set_table_filter(
+    rocksdb_readoptions_t* opt, void* state, void (*destructor)(void*),
+    rocksdb_readoptions_table_filter_cb table_filter) {
+  rocksdb_readoptions_set_table_filter_with_callback(opt, state, destructor,
+                                                     table_filter);
+}
+
+void rocksdb_readoptions_set_table_filter_handle(
+    rocksdb_readoptions_t* opt, rocksdb_table_filter_t* filter) {
   if (filter == nullptr) {
     opt->SetTableFilter(nullptr);
     return;
@@ -9294,16 +9692,6 @@ rocksdb_ingestexternalfileoptions_create() {
   return opt;
 }
 
-void rocksdb_ingestexternalfileoptions_set_write_global_seqno(
-    rocksdb_ingestexternalfileoptions_t* opt, unsigned char v) {
-  opt->legacy_write_global_seqno = v != 0;
-}
-
-unsigned char rocksdb_ingestexternalfileoptions_get_write_global_seqno(
-    rocksdb_ingestexternalfileoptions_t* opt) {
-  return opt->legacy_write_global_seqno;
-}
-
 void rocksdb_ingestexternalfileoptions_set_move_files(
     rocksdb_ingestexternalfileoptions_t* opt, unsigned char move_files) {
   opt->rep.move_files = move_files;
@@ -9373,11 +9761,7 @@ rocksdb_slicetransform_t* rocksdb_slicetransform_create(
     char* (*transform)(void*, const char* key, size_t length,
                        size_t* dst_length),
     unsigned char (*in_domain)(void*, const char* key, size_t length),
-    unsigned char (*in_range)(void*, const char* key, size_t length),
     const char* (*name)(void*)) {
-  // Retained for Maryk C ABI compatibility; SliceTransform no longer uses
-  // InRange.
-  (void)in_range;
   rocksdb_slicetransform_t* result = new rocksdb_slicetransform_t;
   result->state_ = state;
   result->destructor_ = destructor;
@@ -10053,8 +10437,8 @@ rocksdb_export_import_files_metadata_create() {
   return metadata;
 }
 
-const char* rocksdb_export_import_files_metadata_get_db_comparator_name(
-    const rocksdb_export_import_files_metadata_t* metadata) {
+char* rocksdb_export_import_files_metadata_get_db_comparator_name(
+    rocksdb_export_import_files_metadata_t* metadata) {
   return strdup(metadata->rep->db_comparator_name.c_str());
 }
 
@@ -14248,12 +14632,25 @@ void rocksdb_transactiondb_batched_multi_get_cf_slice(
 
 void rocksdb_transaction_set_commit_timestamp(rocksdb_transaction_t* txn,
                                               uint64_t commit_timestamp) {
-  txn->rep->SetCommitTimestamp(commit_timestamp);
+  rocksdb_transaction_set_commit_timestamp_checked(txn, commit_timestamp,
+                                                   nullptr);
+}
+
+void rocksdb_transaction_set_commit_timestamp_checked(
+    rocksdb_transaction_t* txn, uint64_t commit_timestamp, char** errptr) {
+  SaveOptionalError(errptr, txn->rep->SetCommitTimestamp(commit_timestamp));
 }
 
 void rocksdb_transaction_set_read_timestamp_for_validation(
     rocksdb_transaction_t* txn, uint64_t read_timestamp) {
-  txn->rep->SetReadTimestampForValidation(read_timestamp);
+  rocksdb_transaction_set_read_timestamp_for_validation_checked(
+      txn, read_timestamp, nullptr);
+}
+
+void rocksdb_transaction_set_read_timestamp_for_validation_checked(
+    rocksdb_transaction_t* txn, uint64_t read_timestamp, char** errptr) {
+  SaveOptionalError(errptr,
+                    txn->rep->SetReadTimestampForValidation(read_timestamp));
 }
 
 // BEGIN generated: c_generated_transactiondb_subset.cc.inc
@@ -14351,7 +14748,7 @@ rocksdb_iterator_t* rocksdb_transaction_create_iterator(
     rocksdb_transaction_t* txn, const rocksdb_readoptions_t* options) {
   rocksdb_iterator_t* result = new rocksdb_iterator_t;
   result->rep = txn->rep->GetIterator(options->rep);
-  result->table_filter_owner = options->table_filter;
+  result->table_filter_owner = options->ShareTableFilter();
   return result;
 }
 
@@ -14361,7 +14758,7 @@ rocksdb_iterator_t* rocksdb_transaction_create_iterator_cf(
     rocksdb_column_family_handle_t* column_family) {
   rocksdb_iterator_t* result = new rocksdb_iterator_t;
   result->rep = txn->rep->GetIterator(options->rep, column_family->rep);
-  result->table_filter_owner = options->table_filter;
+  result->table_filter_owner = options->ShareTableFilter();
   return result;
 }
 
@@ -14370,7 +14767,7 @@ rocksdb_iterator_t* rocksdb_transactiondb_create_iterator(
     rocksdb_transactiondb_t* txn_db, const rocksdb_readoptions_t* options) {
   rocksdb_iterator_t* result = new rocksdb_iterator_t;
   result->rep = txn_db->rep->NewIterator(options->rep);
-  result->table_filter_owner = options->table_filter;
+  result->table_filter_owner = options->ShareTableFilter();
   return result;
 }
 
@@ -14379,7 +14776,7 @@ rocksdb_iterator_t* rocksdb_transactiondb_create_iterator_cf(
     rocksdb_column_family_handle_t* column_family) {
   rocksdb_iterator_t* result = new rocksdb_iterator_t;
   result->rep = txn_db->rep->NewIterator(options->rep, column_family->rep);
-  result->table_filter_owner = options->table_filter;
+  result->table_filter_owner = options->ShareTableFilter();
   return result;
 }
 
@@ -15018,8 +15415,8 @@ void rocksdb_backup_engine_create_new_backup_with_options_with_metadata(
 }
 
 void rocksdb_create_backup_options_set_flush_before_backup(
-    rocksdb_create_backup_options_t* opt, bool flush) {
-  opt->rep.flush_before_backup = flush;
+    rocksdb_create_backup_options_t* opt, unsigned char v) {
+  opt->rep.flush_before_backup = v;
 }
 
 void rocksdb_backup_engine_delete_backup(rocksdb_backup_engine_t* be,
@@ -15618,12 +16015,12 @@ bool rocksdb_save_point_is_cleared(rocksdb_save_point_t* sp) {
 
 void rocksdb_save_point_destroy(rocksdb_save_point_t* sp) { delete sp; }
 
-uint8_t rocksdb_flushjobinfo_flush_reason(const rocksdb_flushjobinfo_t* info) {
-  return static_cast<uint8_t>(info->rep.flush_reason);
+uint32_t rocksdb_flushjobinfo_flush_reason(const rocksdb_flushjobinfo_t* info) {
+  return static_cast<uint32_t>(info->rep.flush_reason);
 }
 
-uint64_t rocksdb_flushjobinfo_cf_id(const rocksdb_flushjobinfo_t* info) {
-  return static_cast<uint64_t>(info->rep.cf_id);
+uint32_t rocksdb_flushjobinfo_cf_id(const rocksdb_flushjobinfo_t* info) {
+  return info->rep.cf_id;
 }
 
 uint64_t rocksdb_flushjobinfo_thread_id(const rocksdb_flushjobinfo_t* info) {
@@ -15643,9 +16040,9 @@ int rocksdb_compactionjobinfo_job_id(const rocksdb_compactionjobinfo_t* info) {
   return info->rep.job_id;
 }
 
-uint8_t rocksdb_compactionjobinfo_compression(
+uint32_t rocksdb_compactionjobinfo_compression(
     const rocksdb_compactionjobinfo_t* info) {
-  return static_cast<uint8_t>(info->rep.compression);
+  return static_cast<uint32_t>(info->rep.compression);
 }
 
 uint64_t rocksdb_compactionjobstats_num_records_replaced(
@@ -15947,7 +16344,7 @@ rocksdb_iterator_t* rocksdb_sstfilereader_new_iterator(
     rocksdb_sstfilereader_t* reader, const rocksdb_readoptions_t* options) {
   rocksdb_iterator_t* result = new rocksdb_iterator_t;
   result->rep = reader->rep->NewIterator(options->rep);
-  result->table_filter_owner = options->table_filter;
+  result->table_filter_owner = options->ShareTableFilter();
   return result;
 }
 
@@ -16146,8 +16543,8 @@ void rocksdb_configoptions_set_sanity_level(rocksdb_configoptions_t* opt,
 }
 
 unsigned char rocksdb_import_column_family_options_get_move_files(
-    const rocksdb_import_column_family_options_t* opt) {
-  return static_cast<unsigned char>(opt->rep.move_files);
+    rocksdb_import_column_family_options_t* opt) {
+  return opt->rep.move_files;
 }
 
 rocksdb_loaded_cf_options_t* rocksdb_optionsutil_load_latest_options(
@@ -17385,12 +17782,12 @@ rocksdb_optimistictransactiondb_open_column_families_with_lengths(
   return result;
 }
 
-void rocksdb_pause_background_work(rocksdb_t* db) {
-  db->rep->PauseBackgroundWork();
+void rocksdb_pause_background_work(rocksdb_t* db, char** errptr) {
+  SaveError(errptr, db->rep->PauseBackgroundWork());
 }
 
-void rocksdb_continue_background_work(rocksdb_t* db) {
-  db->rep->ContinueBackgroundWork();
+void rocksdb_continue_background_work(rocksdb_t* db, char** errptr) {
+  SaveError(errptr, db->rep->ContinueBackgroundWork());
 }
 
 void rocksdb_enable_auto_compaction(
@@ -17742,9 +18139,7 @@ void rocksdb_readoptions_set_managed(rocksdb_readoptions_t* opt,
 
 const char* rocksdb_backup_engine_info_app_metadata_with_length(
     const rocksdb_backup_engine_info_t* info, int index, size_t* len) {
-  const std::string& app_metadata = info->rep[index].app_metadata;
-  *len = app_metadata.size();
-  return app_metadata.data();
+  return rocksdb_backup_engine_info_app_metadata(info, index, len);
 }
 
 void rocksdb_readoptions_set_table_filter_with_callback(
@@ -17754,10 +18149,15 @@ void rocksdb_readoptions_set_table_filter_with_callback(
   std::shared_ptr<void> shared_state(state, [destructor](void* ptr) {
     if (destructor != nullptr) destructor(ptr);
   });
+  if (callback == nullptr) {
+    // Keep ownership of the state without installing a filter.
+    opt->SetTableFilter(
+        std::shared_ptr<const CTableFilter>(std::move(shared_state), nullptr));
+    return;
+  }
   opt->SetTableFilter(std::make_shared<CTableFilter>(
       [shared_state, callback](const TableProperties& props) {
-        return callback == nullptr ||
-               callback(shared_state.get(),
+        return callback(shared_state.get(),
                         reinterpret_cast<const rocksdb_table_properties_t*>(
                             &props)) != 0;
       }));
@@ -17765,15 +18165,13 @@ void rocksdb_readoptions_set_table_filter_with_callback(
 
 const rocksdb_table_properties_t* rocksdb_flushjobinfo_table_properties_view(
     const rocksdb_flushjobinfo_t* info) {
-  return reinterpret_cast<const rocksdb_table_properties_t*>(
-      &info->rep.table_properties);
+  return rocksdb_flushjobinfo_table_properties(info);
 }
 
 const rocksdb_table_properties_t*
 rocksdb_externalfileingestioninfo_table_properties_view(
     const rocksdb_externalfileingestioninfo_t* info) {
-  return reinterpret_cast<const rocksdb_table_properties_t*>(
-      &info->rep.table_properties);
+  return rocksdb_externalfileingestioninfo_table_properties(info);
 }
 
 void rocksdb_mutable_cf_options_set_max_write_buffer_number(

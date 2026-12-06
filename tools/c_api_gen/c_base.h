@@ -368,8 +368,8 @@ extern ROCKSDB_LIBRARY_API uint64_t rocksdb_backup_engine_info_size(
 extern ROCKSDB_LIBRARY_API uint32_t rocksdb_backup_engine_info_number_files(
     const rocksdb_backup_engine_info_t* info, int index);
 
-extern ROCKSDB_LIBRARY_API char* rocksdb_backup_engine_info_app_metadata(
-    const rocksdb_backup_engine_info_t* info, int index);
+extern ROCKSDB_LIBRARY_API const char* rocksdb_backup_engine_info_app_metadata(
+    const rocksdb_backup_engine_info_t* info, int index, size_t* len);
 
 extern ROCKSDB_LIBRARY_API void rocksdb_backup_engine_info_destroy(
     const rocksdb_backup_engine_info_t* info);
@@ -489,6 +489,12 @@ extern ROCKSDB_LIBRARY_API void rocksdb_create_column_families_destroy(
 
 extern ROCKSDB_LIBRARY_API rocksdb_column_family_handle_t*
 rocksdb_create_column_family_with_import(
+    rocksdb_t* db, rocksdb_options_t* column_family_options,
+    const char* column_family_name,
+    rocksdb_import_column_family_options_t* import_options,
+    rocksdb_export_import_files_metadata_t* metadata, char** errptr);
+extern ROCKSDB_LIBRARY_API rocksdb_column_family_handle_t*
+rocksdb_create_column_family_with_import_and_length(
     rocksdb_t* db, const rocksdb_options_t* column_family_options,
     const char* column_family_name, size_t column_family_name_length,
     const rocksdb_import_column_family_options_t* import_options,
@@ -890,6 +896,14 @@ extern ROCKSDB_LIBRARY_API void rocksdb_compact_range_cf_opt(
     rocksdb_compactoptions_t* opt, const char* start_key, size_t start_key_len,
     const char* limit_key, size_t limit_key_len);
 
+/* Report manual compaction failures. A null column family or options uses
+   the database default. Null bounds are unbounded. */
+extern ROCKSDB_LIBRARY_API void rocksdb_compact_range_checked(
+    rocksdb_t* db, rocksdb_column_family_handle_t* column_family,
+    const rocksdb_compactoptions_t* options, const char* start_key,
+    size_t start_key_len, const char* limit_key, size_t limit_key_len,
+    char** errptr);
+
 extern ROCKSDB_LIBRARY_API void rocksdb_compact_files(
     rocksdb_t* db, const rocksdb_compaction_options_t* options,
     const char* const* input_file_names, size_t num_input_file_names,
@@ -1001,6 +1015,8 @@ extern ROCKSDB_LIBRARY_API void rocksdb_wal_files_destroy(
 
 /* Write batch */
 
+/* The *_checked extensions report errors through errptr. */
+
 extern ROCKSDB_LIBRARY_API rocksdb_writebatch_t* rocksdb_writebatch_create(
     void);
 extern ROCKSDB_LIBRARY_API rocksdb_writebatch_t* rocksdb_writebatch_create_from(
@@ -1016,8 +1032,16 @@ extern ROCKSDB_LIBRARY_API int rocksdb_writebatch_count(rocksdb_writebatch_t*);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put_cf_with_ts(
     rocksdb_writebatch_t*, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* ts, size_t tslen, const char* val,
+    size_t vlen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_put_cf_with_ts_checked(
+    rocksdb_writebatch_t*, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* ts, size_t tslen, const char* val,
     size_t vlen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_putv(
+    rocksdb_writebatch_t* b, int num_keys, const char* const* keys_list,
+    const size_t* keys_list_sizes, int num_values,
+    const char* const* values_list, const size_t* values_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_putv_checked(
     rocksdb_writebatch_t* b, int num_keys, const char* const* keys_list,
     const size_t* keys_list_sizes, int num_values,
     const char* const* values_list, const size_t* values_list_sizes,
@@ -1026,14 +1050,31 @@ extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_putv_cf(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     int num_values, const char* const* values_list,
+    const size_t* values_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_putv_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
+    int num_values, const char* const* values_list,
     const size_t* values_list_sizes, char** errptr);
-extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_merge(
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_merge(rocksdb_writebatch_t*,
+                                                         const char* key,
+                                                         size_t klen,
+                                                         const char* val,
+                                                         size_t vlen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_merge_checked(
     rocksdb_writebatch_t*, const char* key, size_t klen, const char* val,
     size_t vlen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_merge_cf(
     rocksdb_writebatch_t*, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* val, size_t vlen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_merge_cf_checked(
+    rocksdb_writebatch_t*, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* val, size_t vlen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_mergev(
+    rocksdb_writebatch_t* b, int num_keys, const char* const* keys_list,
+    const size_t* keys_list_sizes, int num_values,
+    const char* const* values_list, const size_t* values_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_mergev_checked(
     rocksdb_writebatch_t* b, int num_keys, const char* const* keys_list,
     const size_t* keys_list_sizes, int num_values,
     const char* const* values_list, const size_t* values_list_sizes,
@@ -1042,40 +1083,82 @@ extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_mergev_cf(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     int num_values, const char* const* values_list,
+    const size_t* values_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_mergev_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
+    int num_values, const char* const* values_list,
     const size_t* values_list_sizes, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_singledelete(
+    rocksdb_writebatch_t* b, const char* key, size_t klen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_singledelete_checked(
     rocksdb_writebatch_t* b, const char* key, size_t klen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_cf(
+    rocksdb_writebatch_t*, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_cf_checked(
     rocksdb_writebatch_t*, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_cf_with_ts(
     rocksdb_writebatch_t*, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* ts, size_t tslen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_cf_with_ts_checked(
+    rocksdb_writebatch_t*, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* ts, size_t tslen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_singledelete_cf(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_singledelete_cf_checked(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_singledelete_cf_with_ts(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* ts, size_t tslen);
+extern ROCKSDB_LIBRARY_API void
+rocksdb_writebatch_singledelete_cf_with_ts_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* ts, size_t tslen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_deletev(
     rocksdb_writebatch_t* b, int num_keys, const char* const* keys_list,
+    const size_t* keys_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_deletev_checked(
+    rocksdb_writebatch_t* b, int num_keys, const char* const* keys_list,
     const size_t* keys_list_sizes, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_deletev_cf(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_deletev_cf_checked(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_range(
     rocksdb_writebatch_t* b, const char* start_key, size_t start_key_len,
+    const char* end_key, size_t end_key_len);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_range_checked(
+    rocksdb_writebatch_t* b, const char* start_key, size_t start_key_len,
     const char* end_key, size_t end_key_len, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_range_cf(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* start_key, size_t start_key_len, const char* end_key,
+    size_t end_key_len);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_range_cf_checked(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     const char* start_key, size_t start_key_len, const char* end_key,
     size_t end_key_len, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_rangev(
     rocksdb_writebatch_t* b, int num_keys, const char* const* start_keys_list,
     const size_t* start_keys_list_sizes, const char* const* end_keys_list,
+    const size_t* end_keys_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_rangev_checked(
+    rocksdb_writebatch_t* b, int num_keys, const char* const* start_keys_list,
+    const size_t* start_keys_list_sizes, const char* const* end_keys_list,
     const size_t* end_keys_list_sizes, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_rangev_cf(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* start_keys_list,
+    const size_t* start_keys_list_sizes, const char* const* end_keys_list,
+    const size_t* end_keys_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_delete_rangev_cf_checked(
     rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* start_keys_list,
     const size_t* start_keys_list_sizes, const char* const* end_keys_list,
@@ -1112,6 +1195,8 @@ extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_update_timestamps(
 
 /* Write batch with index */
 
+/* The *_checked extensions report errors through errptr. */
+
 extern ROCKSDB_LIBRARY_API rocksdb_writebatch_wi_t*
 rocksdb_writebatch_wi_create(size_t reserved_bytes,
                              unsigned char overwrite_keys);
@@ -1128,11 +1213,21 @@ extern ROCKSDB_LIBRARY_API int rocksdb_writebatch_wi_count(
     rocksdb_writebatch_wi_t* b);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_put(
     rocksdb_writebatch_wi_t*, const char* key, size_t klen, const char* val,
+    size_t vlen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_put_checked(
+    rocksdb_writebatch_wi_t*, const char* key, size_t klen, const char* val,
     size_t vlen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_put_cf(
     rocksdb_writebatch_wi_t*, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* val, size_t vlen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_put_cf_checked(
+    rocksdb_writebatch_wi_t*, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* val, size_t vlen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_putv(
+    rocksdb_writebatch_wi_t* b, int num_keys, const char* const* keys_list,
+    const size_t* keys_list_sizes, int num_values,
+    const char* const* values_list, const size_t* values_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_putv_checked(
     rocksdb_writebatch_wi_t* b, int num_keys, const char* const* keys_list,
     const size_t* keys_list_sizes, int num_values,
     const char* const* values_list, const size_t* values_list_sizes,
@@ -1141,14 +1236,29 @@ extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_putv_cf(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     int num_values, const char* const* values_list,
+    const size_t* values_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_putv_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
+    int num_values, const char* const* values_list,
     const size_t* values_list_sizes, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_merge(
+    rocksdb_writebatch_wi_t*, const char* key, size_t klen, const char* val,
+    size_t vlen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_merge_checked(
     rocksdb_writebatch_wi_t*, const char* key, size_t klen, const char* val,
     size_t vlen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_merge_cf(
     rocksdb_writebatch_wi_t*, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* val, size_t vlen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_merge_cf_checked(
+    rocksdb_writebatch_wi_t*, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, const char* val, size_t vlen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_mergev(
+    rocksdb_writebatch_wi_t* b, int num_keys, const char* const* keys_list,
+    const size_t* keys_list_sizes, int num_values,
+    const char* const* values_list, const size_t* values_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_mergev_checked(
     rocksdb_writebatch_wi_t* b, int num_keys, const char* const* keys_list,
     const size_t* keys_list_sizes, int num_values,
     const char* const* values_list, const size_t* values_list_sizes,
@@ -1157,46 +1267,87 @@ extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_mergev_cf(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     int num_values, const char* const* values_list,
+    const size_t* values_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_mergev_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
+    int num_values, const char* const* values_list,
     const size_t* values_list_sizes, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete(
+    rocksdb_writebatch_wi_t*, const char* key, size_t klen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_checked(
     rocksdb_writebatch_wi_t*, const char* key, size_t klen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_singledelete(
+    rocksdb_writebatch_wi_t*, const char* key, size_t klen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_singledelete_checked(
     rocksdb_writebatch_wi_t*, const char* key, size_t klen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_cf(
+    rocksdb_writebatch_wi_t*, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_cf_checked(
     rocksdb_writebatch_wi_t*, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_singledelete_cf(
     rocksdb_writebatch_wi_t*, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_singledelete_cf_checked(
+    rocksdb_writebatch_wi_t*, rocksdb_column_family_handle_t* column_family,
     const char* key, size_t klen, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_deletev(
+    rocksdb_writebatch_wi_t* b, int num_keys, const char* const* keys_list,
+    const size_t* keys_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_deletev_checked(
     rocksdb_writebatch_wi_t* b, int num_keys, const char* const* keys_list,
     const size_t* keys_list_sizes, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_deletev_cf(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* keys_list, const size_t* keys_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_deletev_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* keys_list, const size_t* keys_list_sizes,
     char** errptr);
-// DO NOT USE - rocksdb_writebatch_wi_delete_range is not yet supported
+// DO NOT USE - rocksdb_writebatch_wi_delete_range_checked is not yet supported
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_range(
     rocksdb_writebatch_wi_t* b, const char* start_key, size_t start_key_len,
+    const char* end_key, size_t end_key_len);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_range_checked(
+    rocksdb_writebatch_wi_t* b, const char* start_key, size_t start_key_len,
     const char* end_key, size_t end_key_len, char** errptr);
-// DO NOT USE - rocksdb_writebatch_wi_delete_range_cf is not yet supported
+// DO NOT USE - rocksdb_writebatch_wi_delete_range_cf_checked is not yet
+// supported
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_range_cf(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     const char* start_key, size_t start_key_len, const char* end_key,
+    size_t end_key_len);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_range_cf_checked(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* start_key, size_t start_key_len, const char* end_key,
     size_t end_key_len, char** errptr);
-// DO NOT USE - rocksdb_writebatch_wi_delete_rangev is not yet supported
+// DO NOT USE - rocksdb_writebatch_wi_delete_rangev_checked is not yet supported
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_rangev(
+    rocksdb_writebatch_wi_t* b, int num_keys,
+    const char* const* start_keys_list, const size_t* start_keys_list_sizes,
+    const char* const* end_keys_list, const size_t* end_keys_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_rangev_checked(
     rocksdb_writebatch_wi_t* b, int num_keys,
     const char* const* start_keys_list, const size_t* start_keys_list_sizes,
     const char* const* end_keys_list, const size_t* end_keys_list_sizes,
     char** errptr);
-// DO NOT USE - rocksdb_writebatch_wi_delete_rangev_cf is not yet supported
+// DO NOT USE - rocksdb_writebatch_wi_delete_rangev_cf_checked is not yet
+// supported
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_rangev_cf(
+    rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
+    int num_keys, const char* const* start_keys_list,
+    const size_t* start_keys_list_sizes, const char* const* end_keys_list,
+    const size_t* end_keys_list_sizes);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_delete_rangev_cf_checked(
     rocksdb_writebatch_wi_t* b, rocksdb_column_family_handle_t* column_family,
     int num_keys, const char* const* start_keys_list,
     const size_t* start_keys_list_sizes, const char* const* end_keys_list,
     const size_t* end_keys_list_sizes, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_put_log_data(
+    rocksdb_writebatch_wi_t*, const char* blob, size_t len);
+extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_put_log_data_checked(
     rocksdb_writebatch_wi_t*, const char* blob, size_t len, char** errptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_writebatch_wi_iterate(
     rocksdb_writebatch_wi_t* b, void* state,
@@ -1389,10 +1540,6 @@ extern ROCKSDB_LIBRARY_API void rocksdb_reset_status(
     rocksdb_status_ptr_t* status_ptr);
 extern ROCKSDB_LIBRARY_API void rocksdb_status_ptr_get_error(
     rocksdb_status_ptr_t* status, char** errptr);
-/* Kept for C API compatibility. Upstream no longer records this offset. */
-extern ROCKSDB_LIBRARY_API uint64_t
-rocksdb_table_properties_external_sst_file_global_seqno_offset(
-    const rocksdb_table_properties_t* props);
 extern ROCKSDB_LIBRARY_API unsigned char
 rocksdb_table_properties_has_key_largest_seqno(
     const rocksdb_table_properties_t* props);
@@ -1417,8 +1564,11 @@ rocksdb_table_properties_readable_properties_key_at(
 extern ROCKSDB_LIBRARY_API const char*
 rocksdb_table_properties_readable_properties_value_at(
     const rocksdb_table_properties_t* props, size_t pos, size_t* value_len);
+extern ROCKSDB_LIBRARY_API const rocksdb_table_properties_t*
+rocksdb_flushjobinfo_table_properties(const rocksdb_flushjobinfo_t* info);
+/* Borrowed snapshot. A subsequent call on this thread replaces it. */
 extern ROCKSDB_LIBRARY_API const rocksdb_tableproperties_t*
-rocksdb_flushjobinfo_table_properties(const rocksdb_flushjobinfo_t*);
+rocksdb_flushjobinfo_tableproperties(const rocksdb_flushjobinfo_t*);
 extern ROCKSDB_LIBRARY_API size_t
 rocksdb_flushjobinfo_blob_file_addition_infos_count(
     const rocksdb_flushjobinfo_t* info);
@@ -1470,8 +1620,12 @@ rocksdb_compactionjobinfo_blob_file_garbage_info_at(
     const rocksdb_compactionjobinfo_t* info, size_t pos);
 extern ROCKSDB_LIBRARY_API const rocksdb_compaction_job_stats_t*
 rocksdb_subcompactionjobinfo_stats(const rocksdb_subcompactionjobinfo_t* info);
-extern ROCKSDB_LIBRARY_API const rocksdb_tableproperties_t*
+extern ROCKSDB_LIBRARY_API const rocksdb_table_properties_t*
 rocksdb_externalfileingestioninfo_table_properties(
+    const rocksdb_externalfileingestioninfo_t* info);
+/* Borrowed snapshot. A subsequent call on this thread replaces it. */
+extern ROCKSDB_LIBRARY_API const rocksdb_tableproperties_t*
+rocksdb_externalfileingestioninfo_tableproperties(
     const rocksdb_externalfileingestioninfo_t*);
 
 /* Event listener */
@@ -1490,11 +1644,13 @@ typedef void (*on_subcompaction_completed_cb)(
     void*, const rocksdb_subcompactionjobinfo_t*);
 typedef void (*on_external_file_ingested_cb)(
     void*, rocksdb_t*, const rocksdb_externalfileingestioninfo_t*);
-typedef void (*on_background_error_cb)(void*, uint32_t, const char*);
+/* The status is borrowed for the duration of the callback. */
+typedef void (*on_background_error_cb)(void*, uint32_t, rocksdb_status_ptr_t*);
 typedef void (*on_stall_conditions_changed_cb)(void*,
                                                const rocksdb_writestallinfo_t*);
 typedef void (*rocksdb_logger_logv_cb)(void*, uint32_t log_level, const char*);
 typedef void (*on_memtable_sealed_cb)(void*, const rocksdb_memtableinfo_t*);
+/* Pass NULL for callbacks you do not need. */
 extern ROCKSDB_LIBRARY_API rocksdb_eventlistener_t*
 rocksdb_eventlistener_create(
     void* state_, void (*destructor_)(void*), on_flush_begin_cb on_flush_begin,
@@ -2255,9 +2411,10 @@ enum {
   rocksdb_disable = 1,
   rocksdb_enable_count = 2,
   rocksdb_enable_time_except_for_mutex = 3,
-  rocksdb_enable_time_and_cpu_time_except_for_mutex = 4,
-  rocksdb_enable_time = 5,
-  rocksdb_out_of_bounds = 6
+  rocksdb_enable_time = 4,
+  rocksdb_out_of_bounds = 5,
+  /* Extension: record CPU time without collecting mutex timing. */
+  rocksdb_enable_time_and_cpu_time_except_for_mutex = 6
 };
 
 enum {
@@ -2504,6 +2661,10 @@ extern ROCKSDB_LIBRARY_API void rocksdb_readoptions_clear_request_id(
 extern ROCKSDB_LIBRARY_API const char* rocksdb_readoptions_get_request_id(
     rocksdb_readoptions_t*, size_t* request_id_len);
 extern ROCKSDB_LIBRARY_API void rocksdb_readoptions_set_table_filter(
+    rocksdb_readoptions_t*, void* state, void (*destructor)(void*),
+    rocksdb_readoptions_table_filter_cb table_filter);
+/* The caller owns the filter handle and keeps it alive for all iterators. */
+extern ROCKSDB_LIBRARY_API void rocksdb_readoptions_set_table_filter_handle(
     rocksdb_readoptions_t*, rocksdb_table_filter_t*);
 extern ROCKSDB_LIBRARY_API void rocksdb_readoptions_clear_table_filter(
     rocksdb_readoptions_t*);
@@ -2940,15 +3101,6 @@ extern ROCKSDB_LIBRARY_API void rocksdb_sstfilewriter_destroy(
     rocksdb_sstfilewriter_t* writer);
 extern ROCKSDB_LIBRARY_API rocksdb_ingestexternalfileoptions_t*
 rocksdb_ingestexternalfileoptions_create(void);
-
-/* Compatibility accessors for the option removed in RocksDB 11.14. These
-   preserve the stored value. Ingestion records sequence numbers in MANIFEST. */
-extern ROCKSDB_LIBRARY_API void
-rocksdb_ingestexternalfileoptions_set_write_global_seqno(
-    rocksdb_ingestexternalfileoptions_t* opt, unsigned char v);
-extern ROCKSDB_LIBRARY_API unsigned char
-rocksdb_ingestexternalfileoptions_get_write_global_seqno(
-    rocksdb_ingestexternalfileoptions_t* opt);
 extern ROCKSDB_LIBRARY_API void
 rocksdb_ingestexternalfileoptions_set_move_files(
     rocksdb_ingestexternalfileoptions_t* opt, unsigned char move_files);
@@ -2988,13 +3140,13 @@ extern ROCKSDB_LIBRARY_API void rocksdb_try_catch_up_with_primary(
 /* SliceTransform */
 
 extern ROCKSDB_LIBRARY_API rocksdb_slicetransform_t*
-rocksdb_slicetransform_create(
-    void* state, void (*destructor)(void*),
-    char* (*transform)(void*, const char* key, size_t length,
-                       size_t* dst_length),
-    unsigned char (*in_domain)(void*, const char* key, size_t length),
-    unsigned char (*in_range)(void*, const char* key, size_t length),
-    const char* (*name)(void*));
+rocksdb_slicetransform_create(void* state, void (*destructor)(void*),
+                              char* (*transform)(void*, const char* key,
+                                                 size_t length,
+                                                 size_t* dst_length),
+                              unsigned char (*in_domain)(void*, const char* key,
+                                                         size_t length),
+                              const char* (*name)(void*));
 extern ROCKSDB_LIBRARY_API rocksdb_slicetransform_t*
 rocksdb_slicetransform_create_fixed_prefix(size_t);
 extern ROCKSDB_LIBRARY_API rocksdb_slicetransform_t*
@@ -3232,9 +3384,9 @@ extern ROCKSDB_LIBRARY_API void rocksdb_import_column_family_options_destroy(
 extern ROCKSDB_LIBRARY_API rocksdb_export_import_files_metadata_t*
 rocksdb_export_import_files_metadata_create(void);
 
-extern ROCKSDB_LIBRARY_API const char*
+extern ROCKSDB_LIBRARY_API char*
 rocksdb_export_import_files_metadata_get_db_comparator_name(
-    const rocksdb_export_import_files_metadata_t* metadata);
+    rocksdb_export_import_files_metadata_t*);
 
 extern ROCKSDB_LIBRARY_API void
 rocksdb_export_import_files_metadata_set_db_comparator_name(
@@ -3461,6 +3613,15 @@ extern ROCKSDB_LIBRARY_API void rocksdb_transaction_set_commit_timestamp(
 extern ROCKSDB_LIBRARY_API void
 rocksdb_transaction_set_read_timestamp_for_validation(
     rocksdb_transaction_t* txn, uint64_t read_timestamp);
+
+/* Report timestamp errors, including unsupported transaction policies. */
+extern ROCKSDB_LIBRARY_API void
+rocksdb_transaction_set_commit_timestamp_checked(rocksdb_transaction_t* txn,
+                                                 uint64_t commit_timestamp,
+                                                 char** errptr);
+extern ROCKSDB_LIBRARY_API void
+rocksdb_transaction_set_read_timestamp_for_validation_checked(
+    rocksdb_transaction_t* txn, uint64_t read_timestamp, char** errptr);
 
 // This snapshot should be freed using rocksdb_free
 extern ROCKSDB_LIBRARY_API const rocksdb_snapshot_t*
@@ -4140,7 +4301,7 @@ rocksdb_backup_engine_create_new_backup_with_options_with_metadata(
 
 extern ROCKSDB_LIBRARY_API void
 rocksdb_create_backup_options_set_flush_before_backup(
-    rocksdb_create_backup_options_t* opt, bool flush);
+    rocksdb_create_backup_options_t* opt, unsigned char v);
 
 extern ROCKSDB_LIBRARY_API void rocksdb_backup_engine_delete_backup(
     rocksdb_backup_engine_t* be, uint32_t backup_id, char** errptr);
@@ -4387,11 +4548,11 @@ extern ROCKSDB_LIBRARY_API bool rocksdb_save_point_is_cleared(
 extern ROCKSDB_LIBRARY_API void rocksdb_save_point_destroy(
     rocksdb_save_point_t* sp);
 
-extern ROCKSDB_LIBRARY_API uint8_t
-rocksdb_flushjobinfo_flush_reason(const rocksdb_flushjobinfo_t*);
+extern ROCKSDB_LIBRARY_API uint32_t
+rocksdb_flushjobinfo_flush_reason(const rocksdb_flushjobinfo_t* info);
 
-extern ROCKSDB_LIBRARY_API uint64_t
-rocksdb_flushjobinfo_cf_id(const rocksdb_flushjobinfo_t*);
+extern ROCKSDB_LIBRARY_API uint32_t
+rocksdb_flushjobinfo_cf_id(const rocksdb_flushjobinfo_t* info);
 
 extern ROCKSDB_LIBRARY_API uint64_t
 rocksdb_flushjobinfo_thread_id(const rocksdb_flushjobinfo_t*);
@@ -4405,8 +4566,8 @@ rocksdb_compactionjobinfo_thread_id(const rocksdb_compactionjobinfo_t*);
 extern ROCKSDB_LIBRARY_API int rocksdb_compactionjobinfo_job_id(
     const rocksdb_compactionjobinfo_t*);
 
-extern ROCKSDB_LIBRARY_API uint8_t
-rocksdb_compactionjobinfo_compression(const rocksdb_compactionjobinfo_t*);
+extern ROCKSDB_LIBRARY_API uint32_t
+rocksdb_compactionjobinfo_compression(const rocksdb_compactionjobinfo_t* info);
 
 extern ROCKSDB_LIBRARY_API uint64_t
 rocksdb_compactionjobstats_num_records_replaced(
@@ -4704,7 +4865,7 @@ extern ROCKSDB_LIBRARY_API void rocksdb_configoptions_set_sanity_level(
 
 extern ROCKSDB_LIBRARY_API unsigned char
 rocksdb_import_column_family_options_get_move_files(
-    const rocksdb_import_column_family_options_t* opt);
+    rocksdb_import_column_family_options_t* opt);
 
 extern ROCKSDB_LIBRARY_API rocksdb_loaded_cf_options_t*
 rocksdb_optionsutil_load_latest_options(const rocksdb_configoptions_t* config,
@@ -5190,9 +5351,11 @@ extern ROCKSDB_LIBRARY_API unsigned char
 rocksdb_optimistictransaction_options_get_set_snapshot(
     rocksdb_optimistictransaction_options_t* opt);
 
-extern ROCKSDB_LIBRARY_API void rocksdb_pause_background_work(rocksdb_t* db);
+extern ROCKSDB_LIBRARY_API void rocksdb_pause_background_work(rocksdb_t* db,
+                                                              char** errptr);
 
-extern ROCKSDB_LIBRARY_API void rocksdb_continue_background_work(rocksdb_t* db);
+extern ROCKSDB_LIBRARY_API void rocksdb_continue_background_work(rocksdb_t* db,
+                                                                 char** errptr);
 
 extern ROCKSDB_LIBRARY_API void rocksdb_enable_auto_compaction(
     rocksdb_t* db, const rocksdb_column_family_handle_t** column_family_handles,

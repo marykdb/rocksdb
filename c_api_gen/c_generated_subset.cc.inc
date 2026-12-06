@@ -191,27 +191,50 @@ void rocksdb_repair_db(const rocksdb_options_t* options, const char* name,
 void rocksdb_writebatch_clear(rocksdb_writebatch_t* b) { b->rep.Clear(); }
 
 void rocksdb_writebatch_put(rocksdb_writebatch_t* b, const char* key,
-                            size_t klen, const char* val, size_t vlen,
-                            char** errptr) {
-  SaveError(errptr, b->rep.Put(Slice(key, klen), Slice(val, vlen)));
+                            size_t klen, const char* val, size_t vlen) {
+  rocksdb_writebatch_put_checked(b, key, klen, val, vlen, nullptr);
+}
+
+void rocksdb_writebatch_put_checked(rocksdb_writebatch_t* b, const char* key,
+                                    size_t klen, const char* val, size_t vlen,
+                                    char** errptr) {
+  SaveOptionalError(errptr, b->rep.Put(Slice(key, klen), Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_put_cf(rocksdb_writebatch_t* b,
                                rocksdb_column_family_handle_t* column_family,
                                const char* key, size_t klen, const char* val,
-                               size_t vlen, char** errptr) {
-  SaveError(errptr,
-            b->rep.Put(column_family->rep, Slice(key, klen), Slice(val, vlen)));
+                               size_t vlen) {
+  rocksdb_writebatch_put_cf_checked(b, column_family, key, klen, val, vlen,
+                                    nullptr);
+}
+
+void rocksdb_writebatch_put_cf_checked(
+    rocksdb_writebatch_t* b, rocksdb_column_family_handle_t* column_family,
+    const char* key, size_t klen, const char* val, size_t vlen, char** errptr) {
+  SaveOptionalError(errptr, b->rep.Put(column_family->rep, Slice(key, klen),
+                                       Slice(val, vlen)));
 }
 
 void rocksdb_writebatch_delete(rocksdb_writebatch_t* b, const char* key,
-                               size_t klen, char** errptr) {
-  SaveError(errptr, b->rep.Delete(Slice(key, klen)));
+                               size_t klen) {
+  rocksdb_writebatch_delete_checked(b, key, klen, nullptr);
+}
+
+void rocksdb_writebatch_delete_checked(rocksdb_writebatch_t* b, const char* key,
+                                       size_t klen, char** errptr) {
+  SaveOptionalError(errptr, b->rep.Delete(Slice(key, klen)));
 }
 
 void rocksdb_writebatch_put_log_data(rocksdb_writebatch_t* b, const char* blob,
-                                     size_t len, char** errptr) {
-  SaveError(errptr, b->rep.PutLogData(Slice(blob, len)));
+                                     size_t len) {
+  rocksdb_writebatch_put_log_data_checked(b, blob, len, nullptr);
+}
+
+void rocksdb_writebatch_put_log_data_checked(rocksdb_writebatch_t* b,
+                                             const char* blob, size_t len,
+                                             char** errptr) {
+  SaveOptionalError(errptr, b->rep.PutLogData(Slice(blob, len)));
 }
 
 void rocksdb_writebatch_set_save_point(rocksdb_writebatch_t* b) {

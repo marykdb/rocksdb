@@ -172,7 +172,7 @@ def render_impl(fn: dict) -> list[str]:
         if kind == "void_method":
           lines.append(f"  {call};")
         else:
-          lines.append(f"  SaveError(errptr, {call});")
+          lines.append(f"  {fn.get('save_error', 'SaveError')}(errptr, {call});")
         lines.append("}")
         return lines
     raise ValueError(f"Unsupported function kind: {kind}")

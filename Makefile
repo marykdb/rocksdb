@@ -1203,7 +1203,7 @@ check: all
 # build-linux-clang-21-no_test_run CI job runs this target with the flag set.
 # Any non-empty value other than 0/no/false enables strict mode.
 CLANG_FORMAT_BINARY ?=
-# Backward-compatibility baseline for the C API (signature-level) check. CI
+# Backward-compatibility baseline for the C API check. CI
 # overrides this with the PR's merge target or the branch's pre-push tip;
 # locally it falls back to main or origin/main and is skipped if neither resolves.
 API_COMPAT_REF ?= main
@@ -1214,19 +1214,21 @@ check-c-api-gen:
 	# must have exactly one definition (guards against dropped wrappers that
 	# would break downstream language bindings at link time).
 	$(PYTHON) tools/c_api_gen/check_api_completeness.py
-	# Backward-compatibility: no public C function may be removed or have its
-	# signature changed vs the baseline. Skipped if the baseline ref is not
-	# resolvable locally (CI passes an explicit ref), unless CHECK_C_API_GEN_STRICT.
+	# Backward-compatibility: compare functions, typedefs and enum values with
+	# Clang. Skip missing prerequisites unless CHECK_C_API_GEN_STRICT is enabled.
 	@strict=""; case "$(CHECK_C_API_GEN_STRICT)" in ""|0|no|NO|false|FALSE) ;; *) strict=1 ;; esac; \
 	ref=""; \
 	if git rev-parse --verify --quiet "$(API_COMPAT_REF)^{commit}" >/dev/null; then ref="$(API_COMPAT_REF)"; \
 	elif git rev-parse --verify --quiet "origin/$(API_COMPAT_REF)^{commit}" >/dev/null; then ref="origin/$(API_COMPAT_REF)"; fi; \
-	if [ -n "$$ref" ]; then \
-	  $(PYTHON) tools/c_api_gen/check_api_compatibility.py --ref "$$ref"; \
+	missing=""; \
+	if [ -z "$$ref" ]; then missing="baseline '$(API_COMPAT_REF)' not resolvable"; \
+	elif [ -z "$(CLANG_CXX)" ] || ! command -v "$(CLANG_CXX)" >/dev/null 2>&1; then missing="no Clang compiler found"; fi; \
+	if [ -z "$$missing" ]; then \
+	  $(PYTHON) tools/c_api_gen/check_api_compatibility.py --ref "$$ref" --clang "$(CLANG_CXX)"; \
 	elif [ -n "$$strict" ]; then \
-	  echo "ERROR: C API compat baseline '$(API_COMPAT_REF)' not resolvable and CHECK_C_API_GEN_STRICT is set" >&2; exit 1; \
+	  echo "ERROR: cannot run C API compatibility check ($$missing)" >&2; exit 1; \
 	else \
-	  echo "Skipping C API backward-compatibility check ($(API_COMPAT_REF) not found; set API_COMPAT_REF)"; \
+	  echo "Skipping C API compatibility check ($$missing)"; \
 	fi
 	# Staleness: regenerate and confirm the checked-in output is current. Needs a
 	# clang++ (the generator parses C++ ASTs). Use CLANG_CXX, which

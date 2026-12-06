@@ -276,7 +276,7 @@ static void TestOnFlushCompleted(void* state, rocksdb_t* db,
   ctx->flush_thread_id = rocksdb_flushjobinfo_thread_id(info);
   ctx->flush_job_id = rocksdb_flushjobinfo_job_id(info);
   const rocksdb_tableproperties_t* props =
-      rocksdb_flushjobinfo_table_properties(info);
+      rocksdb_flushjobinfo_tableproperties(info);
   ctx->table_props_present = props != NULL;
   if (props != NULL) {
     ctx->table_props_data_size = rocksdb_tableproperties_data_size(props);
@@ -387,7 +387,7 @@ static void TestOnExternalFileIngested(
   ctx->external_global_seqno =
       rocksdb_externalfileingestioninfo_global_seqno(info);
   const rocksdb_tableproperties_t* props =
-      rocksdb_externalfileingestioninfo_table_properties(info);
+      rocksdb_externalfileingestioninfo_tableproperties(info);
   if (props != NULL) {
     ctx->external_table_props_present = 1;
     ctx->external_table_props_num_entries =
@@ -399,7 +399,7 @@ static void TestOnExternalFileIngested(
 }
 
 static void TestOnBackgroundError(void* state, uint32_t reason,
-                                  const char* status) {
+                                  rocksdb_status_ptr_t* status) {
   (void)state;
   (void)reason;
   (void)status;
@@ -997,7 +997,7 @@ static void ListenerOnExternalFileIngested(
 }
 
 static void ListenerOnBackgroundError(void* state, uint32_t reason,
-                                      const char* status) {
+                                      rocksdb_status_ptr_t* status) {
   (void)state;
   (void)reason;
   (void)status;
@@ -1069,7 +1069,7 @@ static int WalFilterLogRecordFound(void* arg, unsigned long long log_number,
     return rocksdb_wal_filter_ignore_current_record;
   }
   char* err = NULL;
-  rocksdb_writebatch_put(new_batch, "k2", 2, "filtered", 8, &err);
+  rocksdb_writebatch_put_checked(new_batch, "k2", 2, "filtered", 8, &err);
   CheckNoError(err);
   *batch_changed = 1;
   return rocksdb_wal_filter_continue_processing;
@@ -1859,18 +1859,18 @@ static void TestCommonBatchVisitor(void) {
   const char binary_key[] = {'k', '\0', 'x'};
   const char binary_value[] = {'v', '\0', 'y'};
   StartPhase("common_expansion_full_batch_visitor");
-  rocksdb_writebatch_put(batch, binary_key, sizeof(binary_key), binary_value,
-                         sizeof(binary_value), &err);
+  rocksdb_writebatch_put_checked(batch, binary_key, sizeof(binary_key),
+                                 binary_value, sizeof(binary_value), &err);
   CheckNoError(err);
-  rocksdb_writebatch_delete(batch, "d", 1, &err);
+  rocksdb_writebatch_delete_checked(batch, "d", 1, &err);
   CheckNoError(err);
-  rocksdb_writebatch_singledelete(batch, "s", 1, &err);
+  rocksdb_writebatch_singledelete_checked(batch, "s", 1, &err);
   CheckNoError(err);
-  rocksdb_writebatch_delete_range(batch, "a", 1, "z", 1, &err);
+  rocksdb_writebatch_delete_range_checked(batch, "a", 1, "z", 1, &err);
   CheckNoError(err);
-  rocksdb_writebatch_merge(batch, "m", 1, "v", 1, &err);
+  rocksdb_writebatch_merge_checked(batch, "m", 1, "v", 1, &err);
   CheckNoError(err);
-  rocksdb_writebatch_put_log_data(batch, "log", 3, &err);
+  rocksdb_writebatch_put_log_data_checked(batch, "log", 3, &err);
   CheckNoError(err);
   CommonResetVisitor(&visitor);
   rocksdb_writebatch_iterate_full(batch, &visitor, CommonVisitRecord,
@@ -2339,11 +2339,11 @@ static void TestTransactionDbDispatch(void) {
       CheckCondition(err != NULL && strstr(err, "Operation timed out") != NULL);
       Free(&err);
       rocksdb_writebatch_t* batch = rocksdb_writebatch_create();
-      rocksdb_writebatch_put_cf(batch, cf, "added", 5, "v", 1, &err);
+      rocksdb_writebatch_put_cf_checked(batch, cf, "added", 5, "v", 1, &err);
       CheckNoError(err);
       // Exercise a batch record that upstream TransactionDB locks. SingleDelete
       // dispatch is covered separately above.
-      rocksdb_writebatch_delete_cf(batch, cf, "k", 1, &err);
+      rocksdb_writebatch_delete_cf_checked(batch, cf, "k", 1, &err);
       CheckNoError(err);
       rocksdb_write(view, wo, batch, &err);
       CheckCondition(err != NULL && strstr(err, "Operation timed out") != NULL);
@@ -2427,7 +2427,7 @@ static void TestTransactionDbDispatch(void) {
   CheckCondition(err != NULL && strstr(err, "Not implemented") != NULL);
   Free(&err);
   rocksdb_writebatch_t* batch = rocksdb_writebatch_create();
-  rocksdb_writebatch_delete_range(batch, "a", 1, "z", 1, &err);
+  rocksdb_writebatch_delete_range_checked(batch, "a", 1, "z", 1, &err);
   CheckNoError(err);
   rocksdb_write(view, wo, batch, &err);
   CheckCondition(err != NULL && strstr(err, "Not implemented") != NULL);
@@ -2500,7 +2500,7 @@ static void TestAdditionalNativeViews(void) {
         ? rocksdb_create_iterator(view, ro)
         : rocksdb_create_iterator_cf(view, ro, cf);
     indexed = rocksdb_writebatch_wi_create(0, 1);
-    rocksdb_writebatch_wi_put(indexed, "z", 1, "indexed", 7, &err);
+    rocksdb_writebatch_wi_put_checked(indexed, "z", 1, "indexed", 7, &err);
     CheckNoError(err);
     iterator = rocksdb_writebatch_wi_create_iterator_with_base(indexed, base);
     rocksdb_iter_seek_to_first(iterator);
@@ -2550,7 +2550,8 @@ static void TestAdditionalNativeViews(void) {
   rocksdb_writebatch_t* copied_batch = rocksdb_transaction_get_commit_time_writebatch(tx);
   rocksdb_writebatch_t* first_batch = rocksdb_transaction_get_commit_time_writebatch_view(tx);
   rocksdb_writebatch_t* second_batch = rocksdb_transaction_get_commit_time_writebatch_view(tx);
-  rocksdb_writebatch_put(first_batch, "commit-key", 10, "value", 5, &err);
+  rocksdb_writebatch_put_checked(first_batch, "commit-key", 10, "value", 5,
+                                 &err);
   CheckNoError(err);
   CheckCondition(rocksdb_writebatch_count(second_batch) == 1);
   CheckCondition(rocksdb_writebatch_count(copied_batch) == 0);
@@ -3134,7 +3135,7 @@ int main(int argc, char** argv) {
     rocksdb_import_column_family_options_t* import_options =
         rocksdb_import_column_family_options_create();
     rocksdb_column_family_handle_t* cf_import =
-        rocksdb_create_column_family_with_import(
+        rocksdb_create_column_family_with_import_and_length(
             db_import, db_options, "cf_import", strlen("cf_import"),
             import_options, export_metadata, &err);
     CheckNoError(err);
@@ -3314,6 +3315,8 @@ int main(int argc, char** argv) {
     CheckCondition(pin_usage > 0);
 
     rocksdb_iter_next(iter);
+    rocksdb_iter_get_error(iter, &err);
+    CheckNoError(err);
     rocksdb_iter_destroy(iter);
     rocksdb_readoptions_set_pin_data(roptions, 0);
   }
@@ -3384,6 +3387,8 @@ int main(int argc, char** argv) {
     CheckIter(file_iter, "sstk3", "v3");
     rocksdb_iter_next(file_iter);
     CheckCondition(!rocksdb_iter_valid(file_iter));
+    rocksdb_iter_get_error(file_iter, &err);
+    CheckNoError(err);
     rocksdb_iter_destroy(file_iter);
 
     rocksdb_tableproperties_t* props =
@@ -3463,12 +3468,12 @@ int main(int argc, char** argv) {
     rocksdb_writebatch_t* wb = rocksdb_writebatch_create();
     rocksdb_writebatch_t* protected_wb =
         rocksdb_writebatch_create_with_params(0, 0, 8, 0);
-    rocksdb_writebatch_put(wb, "foo", 3, "a", 1, &err);
+    rocksdb_writebatch_put_checked(wb, "foo", 3, "a", 1, &err);
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put(wb, "bar", 3, "b", 1, &err);
-    rocksdb_writebatch_put(wb, "box", 3, "c", 1, &err);
-    rocksdb_writebatch_delete(wb, "bar", 3, &err);
-    rocksdb_writebatch_put(protected_wb, "sum", 3, "value", 5, &err);
+    rocksdb_writebatch_put_checked(wb, "bar", 3, "b", 1, &err);
+    rocksdb_writebatch_put(wb, "box", 3, "c", 1);
+    rocksdb_writebatch_delete_checked(wb, "bar", 3, &err);
+    rocksdb_writebatch_put_checked(protected_wb, "sum", 3, "value", 5, &err);
     rocksdb_writebatch_verify_checksum(protected_wb, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
@@ -3480,11 +3485,11 @@ int main(int argc, char** argv) {
     rocksdb_writebatch_iterate(wb, &pos, CheckPut, CheckDel);
     CheckCondition(pos == 3);
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put(wb, "bar", 3, "b", 1, &err);
+    rocksdb_writebatch_put_checked(wb, "bar", 3, "b", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_put(wb, "bay", 3, "d", 1, &err);
+    rocksdb_writebatch_put_checked(wb, "bay", 3, "d", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_delete_range(wb, "bar", 3, "bay", 3, &err);
+    rocksdb_writebatch_delete_range_checked(wb, "bar", 3, "bay", 3, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
@@ -3495,8 +3500,8 @@ int main(int argc, char** argv) {
     const size_t start_sizes[1] = {3};
     const char* end_list[1] = {"baz"};
     const size_t end_sizes[1] = {3};
-    rocksdb_writebatch_delete_rangev(wb, 1, start_list, start_sizes, end_list,
-                                     end_sizes, &err);
+    rocksdb_writebatch_delete_rangev_checked(wb, 1, start_list, start_sizes,
+                                             end_list, end_sizes, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
@@ -3519,8 +3524,8 @@ int main(int argc, char** argv) {
     const size_t put_key_sizes[2] = {1, 2};
     const char* put_vals[3] = {"v", "a", "l"};
     const size_t put_val_sizes[3] = {1, 1, 1};
-    rocksdb_writebatch_putv_cf(wb, wb_cf, 2, put_keys, put_key_sizes, 3,
-                               put_vals, put_val_sizes, &err);
+    rocksdb_writebatch_putv_cf_checked(wb, wb_cf, 2, put_keys, put_key_sizes, 3,
+                                       put_vals, put_val_sizes, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
@@ -3533,7 +3538,8 @@ int main(int argc, char** argv) {
     rocksdb_writebatch_clear(wb);
     const char* del_keys[2] = {"k", "ey"};
     const size_t del_key_sizes[2] = {1, 2};
-    rocksdb_writebatch_deletev_cf(wb, wb_cf, 2, del_keys, del_key_sizes, &err);
+    rocksdb_writebatch_deletev_cf_checked(wb, wb_cf, 2, del_keys, del_key_sizes,
+                                          &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
@@ -3541,11 +3547,11 @@ int main(int argc, char** argv) {
 
     // Test delete_rangev_cf: concatenates slices for range deletion
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put_cf(wb, wb_cf, "a", 1, "1", 1, &err);
+    rocksdb_writebatch_put_cf_checked(wb, wb_cf, "a", 1, "1", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_put_cf(wb, wb_cf, "b", 1, "2", 1, &err);
+    rocksdb_writebatch_put_cf_checked(wb, wb_cf, "b", 1, "2", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_put_cf(wb, wb_cf, "c", 1, "3", 1, &err);
+    rocksdb_writebatch_put_cf_checked(wb, wb_cf, "c", 1, "3", 1, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
@@ -3558,9 +3564,9 @@ int main(int argc, char** argv) {
     const size_t range_start_sizes[2] = {1, 0};
     const char* range_end[2] = {"c", ""};
     const size_t range_end_sizes[2] = {1, 0};
-    rocksdb_writebatch_delete_rangev_cf(wb, wb_cf, 2, range_start,
-                                        range_start_sizes, range_end,
-                                        range_end_sizes, &err);
+    rocksdb_writebatch_delete_rangev_cf_checked(wb, wb_cf, 2, range_start,
+                                                range_start_sizes, range_end,
+                                                range_end_sizes, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
@@ -3582,12 +3588,13 @@ int main(int argc, char** argv) {
     const size_t k_sizes[2] = {1, 2};
     const char* v_list[3] = {"x", "y", "z"};
     const size_t v_sizes[3] = {1, 1, 1};
-    rocksdb_writebatch_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes, &err);
+    rocksdb_writebatch_putv_checked(wb, 2, k_list, k_sizes, 3, v_list, v_sizes,
+                                    &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGet(db, roptions, "zap", "xyz");
-    rocksdb_writebatch_delete(wb, "zap", 3, &err);
+    rocksdb_writebatch_delete_checked(wb, "zap", 3, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
@@ -3606,7 +3613,8 @@ int main(int argc, char** argv) {
     const size_t v_sizes[3] = {1, 1, 1};
     rocksdb_writebatch_pop_save_point(wb, &err);
     CheckNoError(err);
-    rocksdb_writebatch_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes, &err);
+    rocksdb_writebatch_putv_checked(wb, 2, k_list, k_sizes, 3, v_list, v_sizes,
+                                    &err);
     CheckNoError(err);
     rocksdb_writebatch_rollback_to_save_point(wb, &err);
     CheckNoError(err);
@@ -3619,11 +3627,11 @@ int main(int argc, char** argv) {
   StartPhase("writebatch_rep");
   {
     rocksdb_writebatch_t* wb1 = rocksdb_writebatch_create();
-    rocksdb_writebatch_put(wb1, "baz", 3, "d", 1, &err);
+    rocksdb_writebatch_put_checked(wb1, "baz", 3, "d", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_put(wb1, "quux", 4, "e", 1, &err);
+    rocksdb_writebatch_put_checked(wb1, "quux", 4, "e", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_delete(wb1, "quux", 4, &err);
+    rocksdb_writebatch_delete_checked(wb1, "quux", 4, &err);
     CheckNoError(err);
     size_t repsize1 = 0;
     const char* rep = rocksdb_writebatch_data(wb1, &repsize1);
@@ -3640,14 +3648,13 @@ int main(int argc, char** argv) {
   StartPhase("writebatch_wi");
   {
     rocksdb_writebatch_wi_t* wbi = rocksdb_writebatch_wi_create(0, 1);
-    rocksdb_writebatch_wi_put(wbi, "foo", 3, "a", 1, &err);
+    rocksdb_writebatch_wi_put_checked(wbi, "foo", 3, "a", 1, &err);
     CheckNoError(err);
     rocksdb_writebatch_wi_clear(wbi);
-    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b", 1, &err);
+    rocksdb_writebatch_wi_put_checked(wbi, "bar", 3, "b", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_wi_put(wbi, "box", 3, "c", 1, &err);
-    CheckNoError(err);
-    rocksdb_writebatch_wi_delete(wbi, "bar", 3, &err);
+    rocksdb_writebatch_wi_put(wbi, "box", 3, "c", 1);
+    rocksdb_writebatch_wi_delete_checked(wbi, "bar", 3, &err);
     CheckNoError(err);
     int count = rocksdb_writebatch_wi_count(wbi);
     CheckCondition(count == 3);
@@ -3689,6 +3696,8 @@ int main(int argc, char** argv) {
     CheckGet(db, roptions, "bar", NULL);
     CheckGet(db, roptions, "box", "c");
     int pos = 0;
+    rocksdb_writebatch_wi_put_log_data_checked(wbi, "log", 3, &err);
+    CheckNoError(err);
     rocksdb_writebatch_wi_iterate(wbi, &pos, CheckPut, CheckDel);
     CheckCondition(pos == 3);
     rocksdb_writebatch_wi_clear(wbi);
@@ -3702,13 +3711,13 @@ int main(int argc, char** argv) {
     const size_t k_sizes[2] = {1, 2};
     const char* v_list[3] = {"x", "y", "z"};
     const size_t v_sizes[3] = {1, 1, 1};
-    rocksdb_writebatch_wi_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes,
-                               &err);
+    rocksdb_writebatch_wi_putv_checked(wb, 2, k_list, k_sizes, 3, v_list,
+                                       v_sizes, &err);
     CheckNoError(err);
     rocksdb_write_writebatch_wi(db, woptions, wb, &err);
     CheckNoError(err);
     CheckGet(db, roptions, "zap", "xyz");
-    rocksdb_writebatch_wi_delete(wb, "zap", 3, &err);
+    rocksdb_writebatch_wi_delete_checked(wb, "zap", 3, &err);
     CheckNoError(err);
     rocksdb_write_writebatch_wi(db, woptions, wb, &err);
     CheckNoError(err);
@@ -3724,8 +3733,8 @@ int main(int argc, char** argv) {
     const size_t k_sizes[2] = {1, 2};
     const char* v_list[3] = {"x", "y", "z"};
     const size_t v_sizes[3] = {1, 1, 1};
-    rocksdb_writebatch_wi_putv(wb, 2, k_list, k_sizes, 3, v_list, v_sizes,
-                               &err);
+    rocksdb_writebatch_wi_putv_checked(wb, 2, k_list, k_sizes, 3, v_list,
+                                       v_sizes, &err);
     CheckNoError(err);
     rocksdb_writebatch_wi_rollback_to_save_point(wb, &err);
     CheckNoError(err);
@@ -3802,9 +3811,9 @@ int main(int argc, char** argv) {
   {
     rocksdb_iterator_t* base_iter = rocksdb_create_iterator(db, roptions);
     rocksdb_writebatch_wi_t* wbi = rocksdb_writebatch_wi_create(0, 1);
-    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b", 1, &err);
+    rocksdb_writebatch_wi_put_checked(wbi, "bar", 3, "b", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_wi_delete(wbi, "foo", 3, &err);
+    rocksdb_writebatch_wi_delete_checked(wbi, "foo", 3, &err);
     CheckNoError(err);
     rocksdb_iterator_t* iter =
         rocksdb_writebatch_wi_create_iterator_with_base(wbi, base_iter);
@@ -3839,13 +3848,13 @@ int main(int argc, char** argv) {
     rocksdb_readoptions_set_iterate_upper_bound(iter_roptions, "fool", 4);
     rocksdb_iterator_t* base_iter = rocksdb_create_iterator(db, iter_roptions);
     rocksdb_writebatch_wi_t* wbi = rocksdb_writebatch_wi_create(0, 1);
-    rocksdb_writebatch_wi_put(wbi, "bar", 3, "b", 1,
-                              &err);  // should get filtered out
+    rocksdb_writebatch_wi_put_checked(wbi, "bar", 3, "b", 1,
+                                      &err);  // should get filtered out
     CheckNoError(err);
-    rocksdb_writebatch_wi_put(wbi, "cat", 3, "miau", 4, &err);
+    rocksdb_writebatch_wi_put_checked(wbi, "cat", 3, "miau", 4, &err);
     CheckNoError(err);
-    rocksdb_writebatch_wi_put(wbi, "gnu", 3, "muh", 3,
-                              &err);  // should get filtered out
+    rocksdb_writebatch_wi_put_checked(wbi, "gnu", 3, "muh", 3,
+                                      &err);  // should get filtered out
     CheckNoError(err);
     rocksdb_iterator_t* iter =
         rocksdb_writebatch_wi_create_iterator_with_base_readopts(wbi, base_iter,
@@ -4452,15 +4461,16 @@ int main(int argc, char** argv) {
     CheckPinGetCF(db, roptions, handles[1], "foo", NULL);
 
     rocksdb_writebatch_t* wb = rocksdb_writebatch_create();
-    rocksdb_writebatch_put_cf(wb, handles[1], "baz", 3, "a", 1, &err);
+    rocksdb_writebatch_put_cf_checked(wb, handles[1], "baz", 3, "a", 1, &err);
     CheckNoError(err);
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put_cf(wb, handles[1], "bar", 3, "b", 1, &err);
+    rocksdb_writebatch_put_cf_checked(wb, handles[1], "bar", 3, "b", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_put_cf(wb, handles[1], "box", 3, "c", 1, &err);
-    rocksdb_writebatch_put_cf(wb, handles[1], "buff", 4, "rocksdb", 7, &err);
+    rocksdb_writebatch_put_cf_checked(wb, handles[1], "box", 3, "c", 1, &err);
+    rocksdb_writebatch_put_cf_checked(wb, handles[1], "buff", 4, "rocksdb", 7,
+                                      &err);
     CheckNoError(err);
-    rocksdb_writebatch_delete_cf(wb, handles[1], "bar", 3, &err);
+    rocksdb_writebatch_delete_cf_checked(wb, handles[1], "bar", 3, &err);
     CheckNoError(err);
     rocksdb_write(db, woptions, wb, &err);
     CheckNoError(err);
@@ -4475,21 +4485,22 @@ int main(int argc, char** argv) {
     rocksdb_writebatch_clear(wb);
     // Test WriteBatch iteration with Column Family
     int pos = 0;
-    rocksdb_writebatch_put_cf(wb, handles[1], "bar", 3, "b", 1, &err);
+    rocksdb_writebatch_put_cf_checked(wb, handles[1], "bar", 3, "b", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_put_cf(wb, handles[1], "box", 3, "c", 1, &err);
+    rocksdb_writebatch_put_cf_checked(wb, handles[1], "box", 3, "c", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_delete_cf(wb, handles[1], "bar", 3, &err);
+    rocksdb_writebatch_delete_cf_checked(wb, handles[1], "bar", 3, &err);
     CheckNoError(err);
-    rocksdb_writebatch_merge_cf(wb, handles[1], "box", 3, "cc", 2, &err);
+    rocksdb_writebatch_merge_cf_checked(wb, handles[1], "box", 3, "cc", 2,
+                                        &err);
     CheckNoError(err);
-    rocksdb_writebatch_put(wb, "foo", 3, "f", 1, &err);
+    rocksdb_writebatch_put_checked(wb, "foo", 3, "f", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_delete(wb, "foo", 3, &err);
+    rocksdb_writebatch_delete_checked(wb, "foo", 3, &err);
     CheckNoError(err);
-    rocksdb_writebatch_put(wb, "baz", 3, "a", 1, &err);
+    rocksdb_writebatch_put_checked(wb, "baz", 3, "a", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_merge(wb, "baz", 3, "aa", 2, &err);
+    rocksdb_writebatch_merge_checked(wb, "baz", 3, "aa", 2, &err);
     CheckNoError(err);
     rocksdb_writebatch_iterate_cf(wb, &pos, CheckPutCF, CheckDelCF,
                                   CheckMergeCF);
@@ -4534,6 +4545,8 @@ int main(int argc, char** argv) {
       CheckCondition(rocksdb_writebatch_count(wal_batch) > 0);
 
       rocksdb_writebatch_destroy(wal_batch);
+      rocksdb_wal_iter_status(wal_iterator, &err);
+      CheckNoError(err);
       rocksdb_wal_iter_destroy(wal_iterator);
       rocksdb_wal_readoptions_destroy(wal_read_options);
     }
@@ -4659,9 +4672,11 @@ int main(int argc, char** argv) {
       const rocksdb_wal_file_t* last_wal_file;
       size_t wal_count;
 
-      rocksdb_pause_background_work(db);
+      rocksdb_pause_background_work(db, &err);
       CheckNoError(err);
-      rocksdb_continue_background_work(db);
+      CheckNoError(err);
+      rocksdb_continue_background_work(db, &err);
+      CheckNoError(err);
       CheckNoError(err);
 
       // Rewrite an existing key to guarantee WAL activity without changing
@@ -4767,14 +4782,15 @@ int main(int argc, char** argv) {
 
     // Test WriteBatchWithIndex iteration with Column Family
     rocksdb_writebatch_wi_t* wbwi = rocksdb_writebatch_wi_create(0, true);
-    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "boat", 4, "row", 3,
-                                 &err);  // should be filtered out
+    rocksdb_writebatch_wi_put_cf_checked(wbwi, handles[1], "boat", 4, "row", 3,
+                                         &err);  // should be filtered out
     CheckNoError(err);
-    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "buffy", 5, "charmed", 7,
-                                 &err);
+    rocksdb_writebatch_wi_put_cf_checked(wbwi, handles[1], "buffy", 5,
+                                         "charmed", 7, &err);
     CheckNoError(err);
-    rocksdb_writebatch_wi_put_cf(wbwi, handles[1], "bus", 3, "yellow", 6,
-                                 &err);  // should be filtered out
+    rocksdb_writebatch_wi_put_cf_checked(wbwi, handles[1], "bus", 3, "yellow",
+                                         6,
+                                         &err);  // should be filtered out
     CheckNoError(err);
     rocksdb_readoptions_t* iter_roptions = rocksdb_readoptions_create();
     rocksdb_readoptions_set_iterate_lower_bound(iter_roptions, "bu", 2);
@@ -4794,6 +4810,8 @@ int main(int argc, char** argv) {
     rocksdb_iter_next(wbwi_iter);
     CheckCondition(!rocksdb_iter_valid(wbwi_iter));
 
+    rocksdb_iter_get_error(wbwi_iter, &err);
+    CheckNoError(err);
     rocksdb_iter_destroy(wbwi_iter);
     rocksdb_writebatch_wi_destroy(wbwi);
     rocksdb_readoptions_destroy(iter_roptions);
@@ -5050,6 +5068,8 @@ int main(int argc, char** argv) {
     CheckCondition(!rocksdb_iter_valid(iter));
     rocksdb_iter_seek_to_first(iter);
     CheckCondition(!rocksdb_iter_valid(iter));
+    rocksdb_iter_get_error(iter, &err);
+    CheckNoError(err);
     rocksdb_iter_destroy(iter);
 
     iter = iters_handles[1];
@@ -5140,6 +5160,8 @@ int main(int argc, char** argv) {
     CheckCondition(rocksdb_iter_valid(iter));
     CheckIter(iter, "bar1", "bar");
 
+    rocksdb_iter_get_error(iter, &err);
+    CheckNoError(err);
     rocksdb_iter_destroy(iter);
     rocksdb_readoptions_set_total_order_seek(roptions, 0);
 
@@ -6502,6 +6524,10 @@ int main(int argc, char** argv) {
             ListenerOnSubcompactionCompleted, ListenerOnExternalFileIngested,
             ListenerOnBackgroundError, ListenerOnStallConditionsChanged,
             ListenerOnMemtableSealed));
+    rocksdb_options_add_eventlistener(
+        local_options,
+        rocksdb_eventlistener_create(NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                     NULL, NULL, NULL, NULL, NULL));
 
     local_db = rocksdb_open(local_options, local_dbname, &err);
     CheckNoError(err);
@@ -6541,9 +6567,9 @@ int main(int argc, char** argv) {
 
     filter_state.hidden_num_entries = 2;
     CheckCondition(0 == rocksdb_readoptions_has_table_filter(local_roptions));
-    rocksdb_readoptions_set_table_filter_with_callback(
-        local_roptions, &filter_state, CallbackTableFilterStateDestroy,
-        TableFilterCallback);
+    rocksdb_readoptions_set_table_filter(local_roptions, &filter_state,
+                                         CallbackTableFilterStateDestroy,
+                                         TableFilterCallback);
     CheckCondition(1 == rocksdb_readoptions_has_table_filter(local_roptions));
 
     iter = rocksdb_create_iterator(local_db, local_roptions);
@@ -6776,10 +6802,6 @@ int main(int argc, char** argv) {
   {
     rocksdb_ingestexternalfileoptions_t* io;
     io = rocksdb_ingestexternalfileoptions_create();
-    CheckCondition(!rocksdb_ingestexternalfileoptions_get_write_global_seqno(io));
-    rocksdb_ingestexternalfileoptions_set_write_global_seqno(io, 1);
-    CheckCondition(rocksdb_ingestexternalfileoptions_get_write_global_seqno(io));
-
     rocksdb_ingestexternalfileoptions_set_move_files(io, 1);
     CheckCondition(1 == rocksdb_ingestexternalfileoptions_get_move_files(io));
 
@@ -7402,6 +7424,8 @@ int main(int argc, char** argv) {
       CheckCondition(rocksdb_iter_valid(iter));
       CheckIter(iter, "g1", "0");
 
+      rocksdb_iter_get_error(iter, &err);
+      CheckNoError(err);
       rocksdb_iter_destroy(iter);
     }
 
@@ -7425,6 +7449,8 @@ int main(int argc, char** argv) {
       // should stop here...
       CheckCondition(!rocksdb_iter_valid(iter));
 
+      rocksdb_iter_get_error(iter, &err);
+      CheckNoError(err);
       rocksdb_iter_destroy(iter);
       rocksdb_readoptions_set_iterate_upper_bound(roptions, NULL, 0);
     }
@@ -7452,6 +7478,13 @@ int main(int argc, char** argv) {
           rocksdb_transaction_options_create();
       rocksdb_transaction_t* wp_txn =
           rocksdb_transaction_begin(wp_txn_db, woptions, wp_txn_options, NULL);
+      rocksdb_transaction_set_commit_timestamp_checked(wp_txn, 10, &err);
+      CheckCondition(err != NULL && strstr(err, "timestamp not supported"));
+      Free(&err);
+      rocksdb_transaction_set_read_timestamp_for_validation_checked(wp_txn, 10,
+                                                                    &err);
+      CheckCondition(err != NULL && strstr(err, "timestamp not supported"));
+      Free(&err);
       // write one record within a transaction
       rocksdb_transaction_put(wp_txn, "k", 1, "v", 1, &err);
       CheckNoError(err);
@@ -7497,14 +7530,14 @@ int main(int argc, char** argv) {
 
     // write batch into TransactionDB
     rocksdb_writebatch_t* wb = rocksdb_writebatch_create();
-    rocksdb_writebatch_put(wb, "foo", 3, "a", 1, &err);
+    rocksdb_writebatch_put_checked(wb, "foo", 3, "a", 1, &err);
     CheckNoError(err);
     rocksdb_writebatch_clear(wb);
-    rocksdb_writebatch_put(wb, "bar", 3, "b", 1, &err);
+    rocksdb_writebatch_put_checked(wb, "bar", 3, "b", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_put(wb, "box", 3, "c", 1, &err);
+    rocksdb_writebatch_put_checked(wb, "box", 3, "c", 1, &err);
     CheckNoError(err);
-    rocksdb_writebatch_delete(wb, "bar", 3, &err);
+    rocksdb_writebatch_delete_checked(wb, "bar", 3, &err);
     CheckNoError(err);
 
     CheckCondition(rocksdb_writebatch_has_put(wb));
@@ -7625,6 +7658,8 @@ int main(int argc, char** argv) {
         rocksdb_writebatch_destroy(wal_wb);
       }
       CheckCondition(log_found == 1);
+      rocksdb_wal_iter_status(wal_iter, &err);
+      CheckNoError(err);
       rocksdb_wal_iter_destroy(wal_iter);
     }
     rocksdb_transactiondb_close_base_db(base_db_ld);
@@ -8321,6 +8356,8 @@ int main(int argc, char** argv) {
     }
     CheckCondition(10 == cnt);
 
+    rocksdb_iter_get_error(iter, &err);
+    CheckNoError(err);
     rocksdb_iter_destroy(iter);
     rocksdb_readoptions_destroy(ropts);
   }
@@ -8427,6 +8464,10 @@ int main(int argc, char** argv) {
 
   StartPhase("perf_level");
   {
+    CheckCondition(rocksdb_enable_time == 4);
+    CheckCondition(rocksdb_out_of_bounds == 5);
+    rocksdb_set_perf_level(rocksdb_enable_time);
+    CheckCondition(rocksdb_get_perf_level() == rocksdb_enable_time);
     rocksdb_set_perf_level(rocksdb_enable_time_and_cpu_time_except_for_mutex);
     CheckCondition(rocksdb_get_perf_level() ==
                    rocksdb_enable_time_and_cpu_time_except_for_mutex);
@@ -9385,17 +9426,25 @@ int main(int argc, char** argv) {
     CheckCondition(filter != NULL);
     rocksdb_readoptions_t* local_roptions = rocksdb_readoptions_create();
     CheckCondition(rocksdb_readoptions_has_table_filter(local_roptions) == 0);
-    rocksdb_readoptions_set_table_filter(local_roptions, filter);
+    rocksdb_readoptions_set_table_filter_handle(local_roptions, filter);
     CheckCondition(rocksdb_readoptions_has_table_filter(local_roptions) == 1);
     rocksdb_readoptions_clear_table_filter(local_roptions);
     CheckCondition(rocksdb_readoptions_has_table_filter(local_roptions) == 0);
     CheckCondition(filter_state.destructor_called == 0);
-    rocksdb_readoptions_set_table_filter(local_roptions, filter);
-    rocksdb_readoptions_set_table_filter(local_roptions, NULL);
+    rocksdb_readoptions_set_table_filter_handle(local_roptions, filter);
+    rocksdb_readoptions_set_table_filter_handle(local_roptions, NULL);
     CheckCondition(rocksdb_readoptions_has_table_filter(local_roptions) == 0);
     rocksdb_readoptions_destroy(local_roptions);
     rocksdb_table_filter_destroy(filter);
     CheckCondition(filter_state.destructor_called == 1);
+
+    local_roptions = rocksdb_readoptions_create();
+    rocksdb_readoptions_set_table_filter(local_roptions, &filter_state,
+                                         TestTableFilterDestructor, NULL);
+    CheckCondition(!rocksdb_readoptions_has_table_filter(local_roptions));
+    CheckCondition(filter_state.destructor_called == 1);
+    rocksdb_readoptions_destroy(local_roptions);
+    CheckCondition(filter_state.destructor_called == 2);
   }
 
   StartPhase("mem_and_timed_env_creation");
@@ -9725,8 +9774,20 @@ int main(int argc, char** argv) {
   }
 
   StartPhase("pause_and_continue_all_background_work");
-  rocksdb_pause_background_work(db);
-  rocksdb_continue_background_work(db);
+  rocksdb_pause_background_work(db, &err);
+  CheckNoError(err);
+  rocksdb_continue_background_work(db, &err);
+  CheckNoError(err);
+
+  StartPhase("manual_compaction_status");
+  rocksdb_disable_manual_compaction(db);
+  rocksdb_compact_range_checked(db, NULL, NULL, NULL, 0, NULL, 0, &err);
+  CheckCondition(err != NULL);
+  Free(&err);
+  rocksdb_compact_range(db, NULL, 0, NULL, 0);
+  rocksdb_enable_manual_compaction(db);
+  rocksdb_compact_range_checked(db, NULL, NULL, NULL, 0, NULL, 0, &err);
+  CheckNoError(err);
 
   StartPhase("create_column_family_error_returns_null");
   {

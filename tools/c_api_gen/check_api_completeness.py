@@ -6,7 +6,7 @@
 """Check that the public C API is link-complete and free of duplicate symbols.
 
 Every function declared in ``include/rocksdb/c.h`` with
-``extern ROCKSDB_LIBRARY_API`` must have exactly one definition in ``db/c.cc``.
+``ROCKSDB_LIBRARY_API`` must have exactly one definition in ``db/c.cc``.
 
 This is a cheap, dependency-free safety net (no clang/libclang required) that
 guards against a whole class of code-generation migration bugs: a wrapper whose
@@ -34,13 +34,12 @@ ROOT = Path(__file__).resolve().parents[2]
 C_HEADER = ROOT / "include/rocksdb/c.h"
 C_SOURCE = ROOT / "db/c.cc"
 
-# A public C API declaration looks like:
-#   extern ROCKSDB_LIBRARY_API <return type> rocksdb_foo(...);
-# The return type may be on the same line or the following one, so anchor on
-# the export macro and capture the first rocksdb_* identifier that is
-# immediately followed by '('.
+# The export macro can appear with or without an explicit extern. The return
+# type and function name may span lines, but cannot cross into the next
+# declaration.
 DECL_RE = re.compile(
-    r"extern\s+ROCKSDB_LIBRARY_API\b[\s\S]*?\b(rocksdb_[A-Za-z0-9_]+)\s*\(",
+    r"^[ \t]*(?:extern\s+)?ROCKSDB_LIBRARY_API\b[^;]*?\b(rocksdb_[A-Za-z0-9_]+)\s*\(",
+    re.MULTILINE,
 )
 
 # A definition in c.cc is a top-level (column 0) function whose name is a

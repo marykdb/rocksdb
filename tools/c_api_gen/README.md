@@ -194,8 +194,8 @@ Verification (run by `make check-c-api-gen` and in CI):
   - asserts every declared public C function has exactly one definition
     (dependency-free; guards against link-time breakage of bindings)
 - `check_api_compatibility.py` + `api_compatibility_allowlist.json`
-  - signature-level backward-compatibility gate against a reference revision;
-    the authoritative ABI/API-stability check
+  - uses Clang to check public C function types, typedefs, struct fields and
+    enum values against a reference revision
 - `verify_generated_up_to_date.py`
   - regenerates in a temp dir and confirms the checked-in output is current
 - `validate_generated_equivalence.py` + `equivalence_allowlist.json`

@@ -726,8 +726,38 @@
           "method_args": []
         },
         {
-          "kind": "status_method",
+          "kind": "void_method",
           "name": "rocksdb_writebatch_put",
+          "call_expr": "rocksdb_writebatch_put_checked",
+          "params": [
+            {
+              "kind": "scalar",
+              "c_type": "rocksdb_writebatch_t*",
+              "name": "b"
+            },
+            {
+              "kind": "slice",
+              "name": "key",
+              "len_name": "klen"
+            },
+            {
+              "kind": "slice",
+              "name": "val",
+              "len_name": "vlen"
+            }
+          ],
+          "method_args": [
+            "b",
+            "key",
+            "klen",
+            "val",
+            "vlen",
+            "nullptr"
+          ]
+        },
+        {
+          "kind": "status_method",
+          "name": "rocksdb_writebatch_put_checked",
           "call_expr": "b->rep.Put",
           "params": [
             {
@@ -749,11 +779,48 @@
           "method_args": [
             "Slice(key, klen)",
             "Slice(val, vlen)"
+          ],
+          "save_error": "SaveOptionalError"
+        },
+        {
+          "kind": "void_method",
+          "name": "rocksdb_writebatch_put_cf",
+          "call_expr": "rocksdb_writebatch_put_cf_checked",
+          "params": [
+            {
+              "kind": "scalar",
+              "c_type": "rocksdb_writebatch_t*",
+              "name": "b"
+            },
+            {
+              "kind": "scalar",
+              "c_type": "rocksdb_column_family_handle_t*",
+              "name": "column_family"
+            },
+            {
+              "kind": "slice",
+              "name": "key",
+              "len_name": "klen"
+            },
+            {
+              "kind": "slice",
+              "name": "val",
+              "len_name": "vlen"
+            }
+          ],
+          "method_args": [
+            "b",
+            "column_family",
+            "key",
+            "klen",
+            "val",
+            "vlen",
+            "nullptr"
           ]
         },
         {
           "kind": "status_method",
-          "name": "rocksdb_writebatch_put_cf",
+          "name": "rocksdb_writebatch_put_cf_checked",
           "call_expr": "b->rep.Put",
           "params": [
             {
@@ -781,11 +848,35 @@
             "column_family->rep",
             "Slice(key, klen)",
             "Slice(val, vlen)"
+          ],
+          "save_error": "SaveOptionalError"
+        },
+        {
+          "kind": "void_method",
+          "name": "rocksdb_writebatch_delete",
+          "call_expr": "rocksdb_writebatch_delete_checked",
+          "params": [
+            {
+              "kind": "scalar",
+              "c_type": "rocksdb_writebatch_t*",
+              "name": "b"
+            },
+            {
+              "kind": "slice",
+              "name": "key",
+              "len_name": "klen"
+            }
+          ],
+          "method_args": [
+            "b",
+            "key",
+            "klen",
+            "nullptr"
           ]
         },
         {
           "kind": "status_method",
-          "name": "rocksdb_writebatch_delete",
+          "name": "rocksdb_writebatch_delete_checked",
           "call_expr": "b->rep.Delete",
           "params": [
             {
@@ -801,11 +892,35 @@
           ],
           "method_args": [
             "Slice(key, klen)"
+          ],
+          "save_error": "SaveOptionalError"
+        },
+        {
+          "kind": "void_method",
+          "name": "rocksdb_writebatch_put_log_data",
+          "call_expr": "rocksdb_writebatch_put_log_data_checked",
+          "params": [
+            {
+              "kind": "scalar",
+              "c_type": "rocksdb_writebatch_t*",
+              "name": "b"
+            },
+            {
+              "kind": "slice",
+              "name": "blob",
+              "len_name": "len"
+            }
+          ],
+          "method_args": [
+            "b",
+            "blob",
+            "len",
+            "nullptr"
           ]
         },
         {
           "kind": "status_method",
-          "name": "rocksdb_writebatch_put_log_data",
+          "name": "rocksdb_writebatch_put_log_data_checked",
           "call_expr": "b->rep.PutLogData",
           "params": [
             {
@@ -821,7 +936,8 @@
           ],
           "method_args": [
             "Slice(blob, len)"
-          ]
+          ],
+          "save_error": "SaveOptionalError"
         },
         {
           "kind": "void_method",

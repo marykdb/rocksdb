@@ -893,6 +893,11 @@ struct rocksdb_replayer_t {
 struct rocksdb_size_approximation_options_t {
   SizeApproximationOptions rep;
 };
+struct rocksdb_livefiles_snapshot_t {
+  std::vector<std::string> names;
+  uint64_t manifest_size = 0;
+};
+
 struct rocksdb_livefiles_storage_info_options_t {
   LiveFilesStorageInfoOptions rep;
 };
@@ -7831,6 +7836,17 @@ void rocksdb_ratelimiter_destroy(rocksdb_ratelimiter_t* limiter) {
   delete limiter;
 }
 
+void rocksdb_ratelimiter_request(rocksdb_ratelimiter_t* limiter, int64_t bytes,
+                                 char** errptr) {
+  if (bytes < 0 || bytes > limiter->rep->GetSingleBurstBytes()) {
+    SaveOptionalError(errptr,
+                      Status::InvalidArgument(
+                          "Request must be within the single-burst size"));
+    return;
+  }
+  limiter->rep->Request(bytes, Env::IO_USER, nullptr);
+}
+
 void rocksdb_options_set_row_cache(rocksdb_options_t* opt,
                                    rocksdb_cache_t* cache) {
   if (cache) {
@@ -10082,6 +10098,39 @@ uint64_t rocksdb_livefiles_deletions(const rocksdb_livefiles_t* lf, int index) {
 }
 
 void rocksdb_livefiles_destroy(const rocksdb_livefiles_t* lf) { delete lf; }
+
+rocksdb_livefiles_snapshot_t* rocksdb_get_livefiles_snapshot(
+    rocksdb_t* db, unsigned char flush_memtable, char** errptr) {
+  auto snapshot = std::make_unique<rocksdb_livefiles_snapshot_t>();
+  const Status status = db->rep->GetLiveFiles(
+      snapshot->names, &snapshot->manifest_size, flush_memtable != 0);
+  if (!status.ok()) {
+    SaveOptionalError(errptr, status);
+    return nullptr;
+  }
+  return snapshot.release();
+}
+
+size_t rocksdb_livefiles_snapshot_count(
+    const rocksdb_livefiles_snapshot_t* snapshot) {
+  return snapshot->names.size();
+}
+
+const char* rocksdb_livefiles_snapshot_name(
+    const rocksdb_livefiles_snapshot_t* snapshot, size_t index) {
+  return index < snapshot->names.size() ? snapshot->names[index].c_str()
+                                        : nullptr;
+}
+
+uint64_t rocksdb_livefiles_snapshot_manifest_size(
+    const rocksdb_livefiles_snapshot_t* snapshot) {
+  return snapshot->manifest_size;
+}
+
+void rocksdb_livefiles_snapshot_destroy(
+    rocksdb_livefiles_snapshot_t* snapshot) {
+  delete snapshot;
+}
 
 rocksdb_livefiles_storage_info_options_t*
 rocksdb_livefiles_storage_info_options_create() {

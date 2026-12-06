@@ -9923,6 +9923,74 @@ int main(int argc, char** argv) {
   StartPhase("table_range_wrappers");
   TestTableRangeWrappers();
 
+  StartPhase("live_files_snapshot");
+  {
+    char live_path[256];
+    snprintf(live_path, sizeof(live_path), "%s-live-snapshot", dbname);
+    rocksdb_options_t* live_options = rocksdb_options_create();
+    rocksdb_options_set_create_if_missing(live_options, 1);
+    rocksdb_t* live_db = rocksdb_open(live_options, live_path, &err);
+    CheckNoError(err);
+    rocksdb_put(live_db, woptions, "key", 3, "value", 5, &err);
+    CheckNoError(err);
+
+    rocksdb_livefiles_snapshot_t* before =
+        rocksdb_get_livefiles_snapshot(live_db, 0, &err);
+    CheckNoError(err);
+    CheckCondition(before != NULL);
+    rocksdb_livefiles_snapshot_t* after =
+        rocksdb_get_livefiles_snapshot(live_db, 1, &err);
+    CheckNoError(err);
+    CheckCondition(after != NULL);
+    rocksdb_close(live_db);
+
+    size_t before_count = rocksdb_livefiles_snapshot_count(before);
+    for (size_t i = 0; i < before_count; ++i) {
+      CheckCondition(
+          strstr(rocksdb_livefiles_snapshot_name(before, i), ".sst") == NULL);
+    }
+    size_t after_count = rocksdb_livefiles_snapshot_count(after);
+    CheckCondition(after_count > before_count);
+    CheckCondition(rocksdb_livefiles_snapshot_name(after, after_count) == NULL);
+    CheckCondition(rocksdb_livefiles_snapshot_manifest_size(before) > 0);
+    CheckCondition(rocksdb_livefiles_snapshot_manifest_size(after) > 0);
+    int found_table = 0;
+    int found_manifest = 0;
+    for (size_t i = 0; i < after_count; ++i) {
+      const char* name = rocksdb_livefiles_snapshot_name(after, i);
+      found_table |= strstr(name, ".sst") != NULL;
+      found_manifest |= strstr(name, "MANIFEST-") != NULL;
+    }
+    CheckCondition(found_table && found_manifest);
+    rocksdb_livefiles_snapshot_destroy(before);
+    rocksdb_livefiles_snapshot_destroy(after);
+    rocksdb_destroy_db(live_options, live_path, &err);
+    CheckNoError(err);
+    rocksdb_options_destroy(live_options);
+  }
+
+  StartPhase("rate_limiter_user_request");
+  {
+    rocksdb_ratelimiter_t* limiter =
+        rocksdb_ratelimiter_create(1000000, 1000, 10);
+    int64_t burst = rocksdb_ratelimiter_get_single_burst_bytes(limiter);
+    CheckCondition(burst > 0);
+    rocksdb_ratelimiter_request(limiter, burst, &err);
+    CheckNoError(err);
+    CheckCondition(rocksdb_ratelimiter_get_total_bytes_through(limiter) ==
+                   burst);
+    CheckCondition(rocksdb_ratelimiter_get_total_requests(limiter) == 1);
+
+    rocksdb_ratelimiter_request(limiter, -1, &err);
+    CheckCondition(err != NULL);
+    Free(&err);
+    rocksdb_ratelimiter_request(limiter, burst + 1, &err);
+    CheckCondition(err != NULL);
+    Free(&err);
+    CheckCondition(rocksdb_ratelimiter_get_total_requests(limiter) == 1);
+    rocksdb_ratelimiter_destroy(limiter);
+  }
+
   StartPhase("generated_option_roundtrips");
   rocksdb_run_generated_roundtrip_tests();
 

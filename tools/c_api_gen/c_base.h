@@ -151,6 +151,7 @@ typedef struct rocksdb_universal_compaction_options_t
     rocksdb_universal_compaction_options_t;
 typedef struct rocksdb_livefile_t rocksdb_livefile_t;
 typedef struct rocksdb_livefiles_t rocksdb_livefiles_t;
+typedef struct rocksdb_livefiles_snapshot_t rocksdb_livefiles_snapshot_t;
 typedef struct rocksdb_column_family_handle_t rocksdb_column_family_handle_t;
 typedef struct rocksdb_column_family_metadata_t
     rocksdb_column_family_metadata_t;
@@ -2410,6 +2411,12 @@ rocksdb_ratelimiter_create_with_mode(int64_t rate_bytes_per_sec,
                                      int mode, bool auto_tuned);
 extern ROCKSDB_LIBRARY_API void rocksdb_ratelimiter_destroy(
     rocksdb_ratelimiter_t*);
+/* Blocks until the limiter grants bytes at user I/O priority. The requested
+ * size must be between zero and the current single-burst size, inclusive.
+ * Keep the limiter alive and its burst size sufficient throughout the call.
+ * Invalid request sizes are reported through errptr. */
+extern ROCKSDB_LIBRARY_API void rocksdb_ratelimiter_request(
+    rocksdb_ratelimiter_t* limiter, int64_t bytes, char** errptr);
 
 /* PerfContext */
 enum {
@@ -3307,6 +3314,25 @@ extern ROCKSDB_LIBRARY_API uint64_t
 rocksdb_livefiles_deletions(const rocksdb_livefiles_t*, int index);
 extern ROCKSDB_LIBRARY_API void rocksdb_livefiles_destroy(
     const rocksdb_livefiles_t*);
+
+/* Captures live file names and the valid MANIFEST length together. If
+ * flush_memtable is nonzero, flushes all column families first. The names
+ * are relative to the DB path and exclude WAL files. A successful snapshot
+ * remains valid after DB close and does not pin the files on disk.
+ * Returns NULL on error. Destroy the snapshot with the matching destroy call.
+ */
+extern ROCKSDB_LIBRARY_API rocksdb_livefiles_snapshot_t*
+rocksdb_get_livefiles_snapshot(rocksdb_t* db, unsigned char flush_memtable,
+                               char** errptr);
+extern ROCKSDB_LIBRARY_API size_t
+rocksdb_livefiles_snapshot_count(const rocksdb_livefiles_snapshot_t* snapshot);
+/* Returns a name borrowed from the snapshot, or NULL for an invalid index. */
+extern ROCKSDB_LIBRARY_API const char* rocksdb_livefiles_snapshot_name(
+    const rocksdb_livefiles_snapshot_t* snapshot, size_t index);
+extern ROCKSDB_LIBRARY_API uint64_t rocksdb_livefiles_snapshot_manifest_size(
+    const rocksdb_livefiles_snapshot_t* snapshot);
+extern ROCKSDB_LIBRARY_API void rocksdb_livefiles_snapshot_destroy(
+    rocksdb_livefiles_snapshot_t* snapshot);
 
 extern ROCKSDB_LIBRARY_API rocksdb_livefiles_storage_info_options_t*
 rocksdb_livefiles_storage_info_options_create(void);
